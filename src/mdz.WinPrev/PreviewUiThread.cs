@@ -14,6 +14,11 @@ internal static class PreviewUiThread
     private static readonly object Gate = new();
     private static Control? _marshal;
 
+    private static readonly IntPtr DpiAwarenessContextPerMonitorAwareV2 = new(-4);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr dpiContext);
+
     /// <summary>Runs <paramref name="func"/> on the UI thread and waits for its result.</summary>
     public static T Invoke<T>(Func<T> func)
     {
@@ -50,7 +55,17 @@ internal static class PreviewUiThread
             {
                 try
                 {
-                    Application.SetHighDpiMode(HighDpiMode.SystemAware);
+                    // prevhost.exe declares no DPI awareness, and a running
+                    // process can't take one on (Application.SetHighDpiMode has
+                    // no effect there). Without this the thread is DPI-unaware:
+                    // Explorer's rectangle arrives in physical pixels but the
+                    // WebView2 controller is sized in scaled ones, and on a
+                    // scaled monitor the page fills only part of the pane. Set
+                    // it per thread, before this thread creates any window.
+                    var previous = SetThreadDpiAwarenessContext(DpiAwarenessContextPerMonitorAwareV2);
+                    Log.Write(previous == IntPtr.Zero
+                        ? "Per-monitor DPI awareness unavailable"
+                        : "Preview UI thread is per-monitor DPI aware");
                     marshal = new Control();
                     marshal.CreateControl();
                     _ = marshal.Handle;

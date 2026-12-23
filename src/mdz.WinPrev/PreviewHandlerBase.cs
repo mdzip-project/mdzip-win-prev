@@ -224,17 +224,22 @@ public abstract class PreviewHandlerBase :
             return;
 
         var rect = _previewRect;
-        if ((rect.Right - rect.Left <= 0 || rect.Bottom - rect.Top <= 0) &&
-            _parentHwnd != IntPtr.Zero &&
-            GetClientRect(_parentHwnd, out var parentRect))
-        {
-            rect = parentRect;
-        }
+        var parent = _parentHwnd;
 
+        // On the UI thread, which is per-monitor DPI aware (see PreviewUiThread),
+        // so the parent's client rectangle comes back in the same physical
+        // pixels as Explorer's rectangle.
         PreviewUiThread.Post(() =>
         {
-            if (!panel.IsDisposed)
-                panel.SetBounds(rect.Left, rect.Top, Math.Max(0, rect.Right - rect.Left), Math.Max(0, rect.Bottom - rect.Top));
+            if (panel.IsDisposed)
+                return;
+            if ((rect.Right - rect.Left <= 0 || rect.Bottom - rect.Top <= 0) &&
+                parent != IntPtr.Zero &&
+                GetClientRect(parent, out var parentRect))
+            {
+                rect = parentRect;
+            }
+            panel.SetBounds(rect.Left, rect.Top, Math.Max(0, rect.Right - rect.Left), Math.Max(0, rect.Bottom - rect.Top));
         });
     }
 
