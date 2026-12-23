@@ -157,13 +157,14 @@ if ($PSCmdlet.ShouldProcess("$classes\.mdz", 'Register preview handler')) {
     }
     Set-Default "$extKey\ShellEx\$PREVIEW_IID" $MDZ_CLSID
 
-    # Machine-wide installs also own the .mdz ProgID's icon and preview entry.
+    # Machine-wide installs also add the preview to the .mdz ProgID. The icon
+    # only on our own ProgID: another app's (SoloMD.mdz, say) keeps its icon.
     if (-not $CurrentUser) {
         $progId = (Get-ItemProperty -Path $extKey -Name '(Default)' -ErrorAction SilentlyContinue).'(Default)'
         if ([string]::IsNullOrWhiteSpace($progId)) { $progId = $DEFAULT_PROGID }
         $progIdKey = "$classes\$progId"
         if (-not (Test-Path $progIdKey)) { Set-Default $progIdKey 'MDZip Document' }
-        Set-Default "$progIdKey\DefaultIcon" $IconPath
+        if ($progId -eq $DEFAULT_PROGID) { Set-Default "$progIdKey\DefaultIcon" $IconPath }
         Set-Default "$progIdKey\ShellEx\$PREVIEW_IID" $MDZ_CLSID
     }
 }
