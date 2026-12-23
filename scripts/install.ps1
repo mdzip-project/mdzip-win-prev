@@ -1,13 +1,14 @@
 <#
 .SYNOPSIS
-    Registers the MDZip File Explorer preview handlers: .mdz, and optionally .md / .markdown.
+    Registers the MDZip File Explorer preview handlers: .mdz, and optionally Markdown (.md and the like).
 
 .DESCRIPTION
     Writes the registry entries the Windows Shell needs to load mdz.WinPrev as a
     preview handler (InprocServer32 in a prevhost.exe surrogate):
 
       .mdz                CLSID {CA7A244F-7A83-4B5E-9D7A-9F13EF5E8B3A}  (MdzPreviewHandler)
-      .md, .markdown      CLSID {5B4B0C7E-2B53-4E43-9C3E-3F7C1A6D2E91}  (MarkdownPreviewHandler)
+      .md, .markdown, .mdown, .mkdn, .mkd, .mdwn, .mdtxt, .mdtext
+                          CLSID {5B4B0C7E-2B53-4E43-9C3E-3F7C1A6D2E91}  (MarkdownPreviewHandler)
 
     Machine-wide, each class has an AppID of its own, equal to its CLSID, so each
     runs in a prevhost.exe of its own. They can't share one: "prevhost.exe {AppID}"
@@ -25,7 +26,7 @@
     user until uninstall.ps1 -CurrentUser removes it. Use it for development.
     Without it, registration is machine-wide (HKLM) and needs Administrator.
 
-    Before taking over .md / .markdown, the current preview handler for each is
+    Before taking over a Markdown extension, the current preview handler for each is
     saved (HKCU or HKLM\Software\MDZip\WinPrev\PreviousPreviewHandlers) so that
     uninstall.ps1 can put it back.
 
@@ -37,7 +38,8 @@
     ..\..\mdzip-mark\ico\mdzip-mark-square.ico when present, else the DLL.
 
 .PARAMETER Markdown
-    Also register the handler for .md and .markdown.
+    Also register the handler for the Markdown extensions (.md, .markdown, .mdown,
+    .mkdn, .mkd, .mdwn, .mdtxt, .mdtext).
 
 .PARAMETER CurrentUser
     Register in HKCU for this user only.
@@ -70,7 +72,9 @@ $PREVIEW_IID    = '{8895b1c6-b41f-4c1c-a562-0d564250836f}'
 $MDZ_NAME       = 'MDZip Preview Handler'
 $MD_NAME        = 'MDZip Markdown Preview Handler'
 $DEFAULT_PROGID = 'MDZip.Document'
-$MD_EXTENSIONS  = @('.md', '.markdown')
+# The Markdown extensions PowerToys' Markdown previewer handles, so turning
+# that off for ours leaves none of them without a preview.
+$MD_EXTENSIONS  = @('.md', '.markdown', '.mdown', '.mkdn', '.mkd', '.mdwn', '.mdtxt', '.mdtext')
 
 $hive    = if ($CurrentUser) { 'HKEY_CURRENT_USER' } else { 'HKEY_LOCAL_MACHINE' }
 $classes = "Registry::$hive\Software\Classes"
@@ -170,7 +174,7 @@ if ($PSCmdlet.ShouldProcess("$classes\.mdz", 'Register preview handler')) {
 }
 
 # ---------------------------------------------------------------------------
-# .md / .markdown: a CLSID of their own, on the extension (not .mdz's ProgID)
+# Markdown: a CLSID of its own, on each extension (not .mdz's ProgID)
 # ---------------------------------------------------------------------------
 
 if ($Markdown) {

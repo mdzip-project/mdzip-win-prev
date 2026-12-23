@@ -4,7 +4,7 @@ MDZip previewer for Windows file explorer
 ## Overview
 
 `mdzip-win-prev` is a Windows Shell **preview handler** for `.mdz` (MarkdownZip)
-files, and for plain Markdown (`.md`, `.markdown`). When a file is selected in
+files, and for plain Markdown (`.md`, `.markdown`, `.mdown`, `.mkdn`, `.mkd`, `.mdwn`, `.mdtxt`, `.mdtext`: the extensions PowerToys' Markdown previewer handles). When a file is selected in
 Windows File Explorer (or any preview-handler–aware host such as Outlook or
 Total Commander), the handler renders the Markdown and shows it in the preview
 pane, following the system's light or dark theme.
@@ -44,7 +44,7 @@ development — see [Manual installation](#manual-installation-standalone--devel
 |-----------|-------------|
 | `PreviewHandlerBase` | The COM plumbing: `IPreviewHandler`, `IInitializeWithFile`, `IOleWindow`, `IObjectWithSite`, `IPreviewHandlerVisuals` |
 | `MdzPreviewHandler` | CLSID `{CA7A244F-7A83-4B5E-9D7A-9F13EF5E8B3A}`, for `.mdz` |
-| `MarkdownPreviewHandler` | CLSID `{5B4B0C7E-2B53-4E43-9C3E-3F7C1A6D2E91}`, for `.md` / `.markdown` (a class of its own, so plain Markdown never picks up `.mdz` behaviour) |
+| `MarkdownPreviewHandler` | CLSID `{5B4B0C7E-2B53-4E43-9C3E-3F7C1A6D2E91}`, for the Markdown extensions (a class of its own, so plain Markdown never picks up `.mdz` behaviour) |
 | `MdzRenderer`, `MarkdownFileRenderer` | Markdown to HTML with [Markdig](https://github.com/xoofx/markdig); `.mdz` reading with [`mdzip-core`](https://github.com/mdzip-project/mdzip-core) |
 | `PreviewContent` | One preview's page and assets, and the answer to every request the page makes (UI-free, unit-tested) |
 | `PreviewPanel` | WinForms control hosting **WebView2**, with a plain-text fallback |
@@ -108,8 +108,8 @@ it. Run the following from an **elevated** (Administrator) PowerShell session:
 .\scripts\install.ps1 -DllPath "<path-to>\mdz.WinPrev.comhost.dll" -Markdown
 ```
 
-`-Markdown` also registers the `.md` / `.markdown` handler, saving the
-previous handler for each so that `uninstall.ps1` can restore it.
+`-Markdown` also registers the Markdown handler for each of those extensions,
+saving the previous handler for each so that `uninstall.ps1` can restore it.
 `-CurrentUser` registers in HKCU without Administrator (see the script's help
 for its limits: COM only honours Windows' shared preview-host AppID per user).
 

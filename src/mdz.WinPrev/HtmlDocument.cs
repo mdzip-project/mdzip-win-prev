@@ -93,6 +93,10 @@ internal static class HtmlDocument
         "}\n" +
         "h1, h2, h3, h4, h5, h6 { color: var(--heading-fg); margin-top: 1.5em; margin-bottom: 0.5em; line-height: 1.3; }\n" +
         "h1 { font-size: 1.9em; border-bottom: 1px solid var(--border); padding-bottom: 0.25em; }\n" +
+        // No heading margin above the first thing on the page (or right under
+        // the project bar): the body's padding is enough, and the pane is small.
+        "body > :first-child { margin-top: 0; }\n" +
+        "details.mdz-documents + * { margin-top: 0.5em; }\n" +
         "h2 { font-size: 1.5em; border-bottom: 1px solid var(--border); padding-bottom: 0.2em; }\n" +
         "a { color: var(--link); text-decoration: none; }\n" +
         "a:hover { text-decoration: underline; }\n" +

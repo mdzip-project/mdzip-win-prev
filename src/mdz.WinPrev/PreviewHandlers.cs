@@ -26,7 +26,8 @@ public sealed class MdzPreviewHandler : PreviewHandlerBase
 }
 
 /// <summary>
-/// Preview handler for plain Markdown (.md, .markdown) files: renders the file and
+/// Preview handler for plain Markdown files (.md, .markdown, .mdown, .mkdn, .mkd,
+/// .mdwn, .mdtxt, .mdtext; see scripts/install.ps1): renders the file and
 /// serves images relative to its folder. A CLSID of its own, so .md is registered
 /// on its own ProgID and never picks up .mdz behaviour (archive reading, the
 /// project-mode check).

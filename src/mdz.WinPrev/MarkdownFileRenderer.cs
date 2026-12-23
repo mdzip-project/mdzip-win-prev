@@ -1,6 +1,6 @@
 namespace MDZip.WinPrev;
 
-/// <summary>Renders a plain Markdown (.md / .markdown) file to a complete HTML document.</summary>
+/// <summary>Renders a plain Markdown file (.md, .markdown and the like) to a complete HTML document.</summary>
 internal static class MarkdownFileRenderer
 {
     /// <summary>Files larger than this are shown truncated, with a note.</summary>

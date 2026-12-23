@@ -3,8 +3,8 @@
     Unregisters the MDZip File Explorer preview handlers installed by install.ps1.
 
 .DESCRIPTION
-    Removes the .mdz and .md / .markdown registrations, and puts back the .md /
-    .markdown preview handlers that install.ps1 saved. Pass -CurrentUser to undo a
+    Removes the .mdz and Markdown registrations, and puts back the Markdown
+    preview handlers that install.ps1 saved. Pass -CurrentUser to undo a
     -CurrentUser install (HKCU); otherwise HKLM is cleaned and Administrator is needed.
 
     Only entries that still point at the MDZip CLSIDs are removed.
@@ -22,6 +22,9 @@ $ErrorActionPreference = 'Stop'
 
 $MDZ_CLSID      = '{CA7A244F-7A83-4B5E-9D7A-9F13EF5E8B3A}'
 $MD_CLSID       = '{5B4B0C7E-2B53-4E43-9C3E-3F7C1A6D2E91}'
+# Every Markdown extension install.ps1 registers (it also took .md and
+# .markdown before it took the others).
+$MD_EXTENSIONS  = @('.md', '.markdown', '.mdown', '.mkdn', '.mkd', '.mdwn', '.mdtxt', '.mdtext')
 $PREVIEW_IID    = '{8895b1c6-b41f-4c1c-a562-0d564250836f}'
 $DEFAULT_PROGID = 'MDZip.Document'
 
@@ -72,8 +75,8 @@ if (-not $CurrentUser) {
     if ($icon -like '*mdz.WinPrev*' -or $icon -like '*mdzip-mark*') { Remove-Key "$classes\$progId\DefaultIcon" }
 }
 
-# .md / .markdown: restore what install.ps1 replaced
-foreach ($ext in '.md', '.markdown') {
+# Markdown: restore what install.ps1 replaced
+foreach ($ext in $MD_EXTENSIONS) {
     $shellExKey = "$classes\$ext\ShellEx\$PREVIEW_IID"
     if ((Get-Default $shellExKey) -ne $MD_CLSID) { continue }
     $previous = (Get-ItemProperty -Path $backup -Name $ext -ErrorAction SilentlyContinue).$ext
@@ -92,7 +95,7 @@ if ((Test-Path $backup) -and -not (Get-Item $backup).Property) { Remove-Key "Reg
 
 # Per-user installs may leave empty ShellEx / extension keys behind
 if ($CurrentUser) {
-    foreach ($ext in '.mdz', '.md', '.markdown') {
+    foreach ($ext in @('.mdz') + $MD_EXTENSIONS) {
         foreach ($key in "$classes\$ext\ShellEx", "$classes\$ext") {
             if ((Test-Path $key) -and -not (Get-ChildItem $key) -and -not (Get-Item $key).Property) { Remove-Key $key }
         }
