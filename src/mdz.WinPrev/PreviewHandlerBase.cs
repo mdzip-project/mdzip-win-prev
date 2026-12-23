@@ -77,7 +77,16 @@ public abstract class PreviewHandlerBase :
         if (string.IsNullOrEmpty(_filePath))
             return;
 
-        EnsurePanelCreated();
+        try
+        {
+            EnsurePanelCreated();
+        }
+        catch (Exception ex)
+        {
+            // Explorer drops the error; without this line a blank pane leaves no trace.
+            Log.Write("Panel creation failed: " + ex);
+            throw;
+        }
         var panel = _panel!;
 
         PreviewContent? content = null;
@@ -200,6 +209,12 @@ public abstract class PreviewHandlerBase :
             return;
 
         var parent = _parentHwnd;
+        Log.Write($"Creating panel in hwnd={parent}");
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        // Creating a window inside another process's window waits on that
+        // process's UI thread: say so in the log if it takes unusually long.
+        using var slow = new System.Threading.Timer(_ => Log.Write($"Panel creation still waiting after {started.ElapsedMilliseconds} ms"),
+            null, 2000, 5000);
         _panel = PreviewUiThread.Invoke(() =>
         {
             // The panel's windows (and the WebView2 ones created inside it later)
