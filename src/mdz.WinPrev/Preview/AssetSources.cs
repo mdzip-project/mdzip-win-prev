@@ -1,5 +1,3 @@
-using System.IO.Compression;
-
 namespace MDZip.WinPrev.Preview;
 
 /// <summary>Reads a preview's assets by path, into memory.</summary>
@@ -7,69 +5,6 @@ internal interface IAssetSource : IDisposable
 {
     /// <summary>The bytes at <paramref name="relativePath"/>, or null if there are none.</summary>
     byte[]? Read(string relativePath);
-}
-
-/// <summary>
-/// Serves entries of an .mdz archive. The archive stays open, shared for reading,
-/// writing and deletion, so the preview doesn't stop the user renaming, moving or
-/// saving the file, and closes when the preview unloads.
-/// </summary>
-internal sealed class ZipAssetSource : IAssetSource
-{
-    /// <summary>Larger entries are not served (a preview has no use for them).</summary>
-    internal const long MaxEntryBytes = 64L * 1024 * 1024;
-
-    private readonly string _path;
-    private ZipArchive? _zip;
-
-    public ZipAssetSource(string mdzFilePath)
-    {
-        _path = mdzFilePath;
-    }
-
-    public byte[]? Read(string relativePath)
-    {
-        var zip = _zip ??= Open();
-        var name = relativePath.Replace('\\', '/');
-        var entry = zip.GetEntry(name)
-            ?? zip.Entries.FirstOrDefault(e => string.Equals(e.FullName, name, StringComparison.OrdinalIgnoreCase));
-        if (entry is null || entry.FullName.EndsWith('/') || entry.Length > MaxEntryBytes)
-            return null;
-
-        using var stream = entry.Open();
-        return ReadCapped(stream, MaxEntryBytes);
-    }
-
-    /// <summary>
-    /// Reads at most <paramref name="max"/> bytes, counting what is actually
-    /// inflated: an entry's declared size can be forged.
-    /// </summary>
-    internal static byte[]? ReadCapped(Stream stream, long max)
-    {
-        using var buffer = new MemoryStream();
-        var chunk = new byte[81920];
-        int read;
-        while ((read = stream.Read(chunk, 0, chunk.Length)) > 0)
-        {
-            if (buffer.Length + read > max)
-                return null;
-            buffer.Write(chunk, 0, read);
-        }
-        return buffer.ToArray();
-    }
-
-    private ZipArchive Open()
-    {
-        var file = new FileStream(_path, FileMode.Open, FileAccess.Read,
-            FileShare.ReadWrite | FileShare.Delete);
-        return new ZipArchive(file, ZipArchiveMode.Read, leaveOpen: false);
-    }
-
-    public void Dispose()
-    {
-        _zip?.Dispose();
-        _zip = null;
-    }
 }
 
 /// <summary>

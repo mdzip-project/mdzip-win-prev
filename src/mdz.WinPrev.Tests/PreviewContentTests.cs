@@ -43,118 +43,130 @@ public sealed class PreviewContentTests : IDisposable
 
     private static Uri Url(string path) => new(PreviewContent.Origin + path);
 
+    private static Uri App(string path) => new(PreviewContent.AppOrigin + path);
+
+    /// <summary>The settings the page's script reads.</summary>
+    private static JsonElement Config(string page)
+    {
+        const string start = "<script id=\"mdz-preview-config\" type=\"application/json\">";
+        var from = page.IndexOf(start, StringComparison.Ordinal) + start.Length;
+        var to = page.IndexOf("</script>", from, StringComparison.Ordinal);
+        return JsonDocument.Parse(page[from..to]).RootElement;
+    }
+
     // -------------------------------------------------------------------------
     // .mdz
     // -------------------------------------------------------------------------
 
     [Fact]
-    public void Mdz_DocumentIsServedAtEntryPointPathWithCsp()
+    public void Mdz_PageRunsTheViewOverTheFileWithCsp()
     {
         var path = Archive([("docs/start.md", Text("# Start")), ("docs/pic.png", Png)],
             new { spec = new { version = "1.1.0" }, entryPoint = "docs/start.md" });
         using var content = PreviewContent.ForMdz(path);
 
-        Assert.Equal(PreviewContent.Origin + "/docs/start.md", content.DocumentUrl.AbsoluteUri);
-
         var response = content.Handle(content.DocumentUrl);
         Assert.Equal(200, response.StatusCode);
-        Assert.StartsWith("text/html", response.ContentType);
-        Assert.Contains("Start</h1>", Encoding.UTF8.GetString(response.Body));
         Assert.Equal(PreviewContent.ContentSecurityPolicy, response.Headers["Content-Security-Policy"]);
-        Assert.Contains("script-src 'none'", response.HeaderBlock());
+
+        var page = Encoding.UTF8.GetString(response.Body);
+        Assert.Contains($"<script src=\"{PreviewContent.AppOrigin}/preview.js\" defer></script>", page);
+        var config = Config(page);
+        Assert.Equal(PreviewContent.AppOrigin + PreviewContent.FilePath, config.GetProperty("file").GetString());
+        Assert.Equal(Path.GetFileName(path), config.GetProperty("fileName").GetString());
+        Assert.False(config.GetProperty("project").GetBoolean());
     }
 
     [Fact]
-    public void Mdz_ImagesAreServedFromTheArchiveInMemory()
+    public void Mdz_FileIsServedFromMemoryToThePageOnly()
     {
-        var path = Archive([("index.md", Text("![x](images/a b.png)")), ("images/a b.png", Png), ("images/c.svg", Text("<svg/>"))]);
+        var path = Archive([("index.md", Text("# A")), ("a.png", Png)]);
         using var content = PreviewContent.ForMdz(path);
 
-        var png = content.Handle(Url("/images/a%20b.png"));
-        Assert.Equal(200, png.StatusCode);
-        Assert.Equal("image/png", png.ContentType);
-        Assert.Equal(Png, png.Body);
+        var file = content.Handle(App(PreviewContent.FilePath));
+        Assert.Equal(200, file.StatusCode);
+        Assert.Equal(File.ReadAllBytes(path), file.Body);
+        Assert.Equal(PreviewContent.Origin, file.Headers["Access-Control-Allow-Origin"]);
+    }
 
-        Assert.Equal("image/svg+xml", content.Handle(Url("/images/c.svg")).ContentType);
-        Assert.Equal(404, content.Handle(Url("/images/missing.png")).StatusCode);
+    [Fact]
+    public void Mdz_ProjectIsMarkedForTheView()
+    {
+        var path = Archive([("a.md", Text("# A")), ("b.md", Text("# B"))],
+            new { spec = new { version = "1.1.0" }, mode = "project" });
+        using var content = PreviewContent.ForMdz(path);
+
+        var page = Encoding.UTF8.GetString(content.Handle(content.DocumentUrl).Body);
+        Assert.True(Config(page).GetProperty("project").GetBoolean());
+    }
+
+    [Fact]
+    public void Mdz_UnknownModeIsRefusedBeforeAnythingIsShown()
+    {
+        var path = Archive([("index.md", Text("# A"))], new { spec = new { version = "1.1.0" }, mode = "slides" });
+        Assert.Throws<UnsupportedModeException>(() => PreviewContent.ForMdz(path));
+    }
+
+    [Fact]
+    public void Mdz_ArchiveEntriesAreNotServedNatively()
+    {
+        // The view reads the archive itself; the origin serves nothing from it.
+        var path = Archive([("index.md", Text("# A")), ("a.png", Png), ("notes.txt", Text("x"))]);
+        using var content = PreviewContent.ForMdz(path);
+
+        Assert.Equal(404, content.Handle(Url("/a.png")).StatusCode);
+        Assert.Equal(404, content.Handle(Url("/notes.txt")).StatusCode);
+        Assert.Equal(404, content.Handle(Url("/index.md")).StatusCode);
     }
 
     [Fact]
     public void Mdz_ExtractsNothingToDisk()
     {
         var path = Archive([("index.md", Text("![x](a.png)")), ("a.png", Png)]);
-        var before = Directory.GetFileSystemEntries(_dir).Length;
-
+        var before = Directory.GetFileSystemEntries(Path.GetTempPath()).ToHashSet();
         using (var content = PreviewContent.ForMdz(path))
         {
             content.Handle(content.DocumentUrl);
-            content.Handle(Url("/a.png"));
+            content.Handle(App(PreviewContent.FilePath));
+            content.Handle(App("/preview.js"));
         }
-
-        Assert.Equal(before, Directory.GetFileSystemEntries(_dir).Length);
-    }
-
-    [Fact]
-    public void Mdz_NonAssetEntriesAreNotServed()
-    {
-        var path = Archive([("index.md", Text("# A")), ("manifest-like.json", Text("{}")), ("notes.txt", Text("x"))]);
-        using var content = PreviewContent.ForMdz(path);
-
-        Assert.Equal(404, content.Handle(Url("/notes.txt")).StatusCode);
-        Assert.Equal(404, content.Handle(Url("/manifest-like.json")).StatusCode);
-    }
-
-    [Fact]
-    public void Mdz_OtherMarkdownFilesAreRenderedAsPages()
-    {
-        var path = Archive([("index.md", Text("[next](other.md)")), ("other.md", Text("# Other page"))]);
-        using var content = PreviewContent.ForMdz(path);
-
-        Assert.True(content.IsPage(Url("/other.md")));
-        var page = content.Handle(Url("/other.md"));
-        Assert.Equal(200, page.StatusCode);
-        Assert.Contains("Other page</h1>", Encoding.UTF8.GetString(page.Body));
-        Assert.Equal(PreviewContent.ContentSecurityPolicy, page.Headers["Content-Security-Policy"]);
-        Assert.Equal(404, content.Handle(Url("/missing.md")).StatusCode);
-    }
-
-    [Fact]
-    public void Mdz_OversizedEntryIsNotServed()
-    {
-        var path = Path.Combine(_dir, "big.mdz");
-        using (var zip = ZipFile.Open(path, ZipArchiveMode.Create))
-        {
-            using (var s = zip.CreateEntry("index.md").Open())
-                s.Write(Text("# Big"));
-            using (var s = zip.CreateEntry("big.png", CompressionLevel.SmallestSize).Open())
-            {
-                var chunk = new byte[1024 * 1024];
-                for (var i = 0; i <= ZipAssetSource.MaxEntryBytes / chunk.Length; i++)
-                    s.Write(chunk);
-            }
-        }
-        using var content = PreviewContent.ForMdz(path);
-
-        Assert.Equal(404, content.Handle(Url("/big.png")).StatusCode);
-    }
-
-    [Fact]
-    public void ReadCapped_StopsAtLimitWhateverTheDeclaredSize()
-    {
-        Assert.Null(ZipAssetSource.ReadCapped(new MemoryStream(new byte[101]), 100));
-        Assert.Equal(100, ZipAssetSource.ReadCapped(new MemoryStream(new byte[100]), 100)!.Length);
+        // Other test classes come and go in the temp folder; leave theirs out.
+        var added = Directory.GetFileSystemEntries(Path.GetTempPath())
+            .Where(e => !before.Contains(e) && !Path.GetFileName(e).StartsWith("mdz-prev-", StringComparison.Ordinal));
+        Assert.Empty(added);
     }
 
     [Fact]
     public void Mdz_ArchiveStaysRenameableWhilePreviewed()
     {
-        var path = Archive([("index.md", Text("![x](a.png)")), ("a.png", Png)]);
+        var path = Archive([("index.md", Text("# A"))]);
         using var content = PreviewContent.ForMdz(path);
-        content.Handle(Url("/a.png")); // opens the archive
 
         var moved = path + ".moved";
         File.Move(path, moved);
         Assert.True(File.Exists(moved));
+    }
+
+    [Fact]
+    public void Scripts_AreServedFromTheDll()
+    {
+        using var content = PreviewContent.ForMdz(Archive([("index.md", Text("# A"))]));
+
+        var view = content.Handle(App("/preview.js"));
+        Assert.Equal(200, view.StatusCode);
+        Assert.StartsWith("text/javascript", view.ContentType);
+        Assert.True(view.Body.Length > 100_000);
+        Assert.Equal(200, content.Handle(App("/mermaid.min.js")).StatusCode);
+        Assert.Equal(404, content.Handle(App("/other.js")).StatusCode);
+        // Not from the page's origin, where a folder could have the same name.
+        Assert.Equal(404, content.Handle(Url("/preview.js")).StatusCode);
+    }
+
+    [Fact]
+    public void ReadCapped_StopsAtLimit()
+    {
+        Assert.Null(PreviewContent.ReadCapped(new MemoryStream(new byte[101]), 100));
+        Assert.Equal(100, PreviewContent.ReadCapped(new MemoryStream(new byte[100]), 100)!.Length);
     }
 
     [Fact]
@@ -165,6 +177,7 @@ public sealed class PreviewContentTests : IDisposable
 
         Assert.Equal(403, content.Handle(new Uri("https://example.com/a.png")).StatusCode);
         Assert.Equal(403, content.Handle(new Uri("http://preview.mdzip.invalid/a.png")).StatusCode);
+        Assert.Equal(403, content.Handle(new Uri("http://app.mdzip.invalid/preview.js")).StatusCode);
         Assert.Equal(403, content.Handle(new Uri("file:///C:/Windows/win.ini")).StatusCode);
     }
 
@@ -182,44 +195,51 @@ public sealed class PreviewContentTests : IDisposable
         File.WriteAllBytes(Path.Combine(_dir, "shared", "b.png"), Png);
         File.WriteAllText(Path.Combine(notes, "secret.txt"), "no");
         var md = Path.Combine(notes, "read me.md");
-        File.WriteAllText(md, "---\ntitle: hidden\n---\n# Notes\n\n![a](pics/a.png) ![b](../shared/b.png)");
+        File.WriteAllText(md, "# Notes\n\n![a](pics/a.png) ![b](../shared/b.png)");
 
         using var content = PreviewContent.ForMarkdownFile(md);
         var docUrl = content.DocumentUrl;
         Assert.EndsWith("/notes/read%20me.md", docUrl.AbsoluteUri);
 
-        var page = Encoding.UTF8.GetString(content.Handle(docUrl).Body);
-        Assert.Contains("Notes</h1>", page);
-        Assert.DoesNotContain("hidden", page);
-
+        Assert.Equal(File.ReadAllBytes(md), content.Handle(App(PreviewContent.FilePath)).Body);
         Assert.Equal(Png, content.Handle(new Uri(docUrl, "pics/a.png")).Body);
         Assert.Equal(Png, content.Handle(new Uri(docUrl, "../shared/b.png")).Body);
         Assert.Equal(404, content.Handle(new Uri(docUrl, "secret.txt")).StatusCode);
         Assert.Equal(404, content.Handle(new Uri(docUrl, "../shared/nothing.png")).StatusCode);
     }
 
+    [Theory]
+    [InlineData("notes.md", "notes.md")]
+    [InlineData("notes.markdown", "notes.markdown")]
+    [InlineData("notes.mdown", "notes.md")]
+    [InlineData("notes.mdtext", "notes.md")]
+    public void Markdown_ViewIsToldItIsMarkdown(string name, string expected)
+    {
+        var md = Path.Combine(_dir, name);
+        File.WriteAllText(md, "# A");
+        using var content = PreviewContent.ForMarkdownFile(md);
+
+        var page = Encoding.UTF8.GetString(content.Handle(content.DocumentUrl).Body);
+        Assert.Equal(expected, Config(page).GetProperty("fileName").GetString());
+    }
+
     [Fact]
-    public void Markdown_OtherMarkdownFilesAreNotOpened()
+    public void Markdown_OtherMarkdownFilesAreNotServed()
     {
         var md = Path.Combine(_dir, "a.md");
         File.WriteAllText(md, "[b](b.md)");
         File.WriteAllText(Path.Combine(_dir, "b.md"), "# B");
         using var content = PreviewContent.ForMarkdownFile(md);
 
-        var other = new Uri(content.DocumentUrl, "b.md");
-        Assert.False(content.IsPage(other));
-        Assert.Equal(404, content.Handle(other).StatusCode);
+        Assert.Equal(404, content.Handle(new Uri(content.DocumentUrl, "b.md")).StatusCode);
     }
 
     [Fact]
-    public void Markdown_VeryLargeFileIsTruncatedWithNote()
+    public void Page_FileNameCannotCloseItsScriptElement()
     {
-        var md = Path.Combine(_dir, "big.md");
-        File.WriteAllText(md, new string('a', MarkdownFileRenderer.MaxChars + 10));
-
-        var html = MarkdownFileRenderer.Render(md);
-
-        Assert.Contains("first part of this file only", html);
+        var html = HtmlDocument.Shell("t", "s.js", new { fileName = "</script><script>alert(1)</script>" });
+        Assert.DoesNotContain("</script><script>alert", html);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(html, "<script src="));
     }
 
     // -------------------------------------------------------------------------
@@ -227,27 +247,29 @@ public sealed class PreviewContentTests : IDisposable
     // -------------------------------------------------------------------------
 
     [Theory]
-    [InlineData("https://preview.mdzip.invalid/index.md", true, false, false, "Allow")]
-    [InlineData("https://preview.mdzip.invalid/other.md", false, true, true, "Allow")]
-    [InlineData("https://preview.mdzip.invalid/other.md", false, false, true, "Block")]
-    [InlineData("https://mdzip.org/", false, true, false, "OpenExternally")]
-    [InlineData("mailto:someone@example.com", false, true, false, "OpenExternally")]
-    [InlineData("https://mdzip.org/", false, false, false, "Block")]
-    [InlineData("file:///C:/Windows/win.ini", false, true, false, "Block")]
-    [InlineData("javascript:alert(1)", false, true, false, "Block")]
-    [InlineData("https://preview.mdzip.invalid/notes.txt", false, true, false, "Block")]
-    public void NavigationPolicy_Decides(string url, bool isDocument, bool userInitiated, bool isPage, string expected)
+    [InlineData("https://preview.mdzip.invalid/index.md", true, false, "Allow")]
+    [InlineData("https://preview.mdzip.invalid/other.md", false, true, "Block")]
+    [InlineData("https://app.mdzip.invalid/file", false, true, "Block")]
+    [InlineData("https://mdzip.org/", false, true, "OpenExternally")]
+    [InlineData("mailto:someone@example.com", false, true, "OpenExternally")]
+    [InlineData("https://mdzip.org/", false, false, "Block")]
+    [InlineData("file:///C:/Windows/win.ini", false, true, "Block")]
+    [InlineData("javascript:alert(1)", false, true, "Block")]
+    public void NavigationPolicy_Decides(string url, bool isDocument, bool userInitiated, string expected)
     {
         Uri.TryCreate(url, UriKind.Absolute, out var uri);
-        Assert.Equal(Enum.Parse<NavigationDecision>(expected), NavigationPolicy.Decide(uri, isDocument, userInitiated, isPage));
+        Assert.Equal(Enum.Parse<NavigationDecision>(expected), NavigationPolicy.Decide(uri, isDocument, userInitiated));
     }
 
     [Fact]
-    public void Csp_AllowsOnlyOwnOriginAndNoScript()
+    public void Csp_RunsOnlyThePreviewsOwnScripts()
     {
         var csp = PreviewContent.ContentSecurityPolicy;
         Assert.StartsWith("default-src 'none'", csp);
-        Assert.Contains("script-src 'none'", csp);
+        Assert.Contains("script-src " + PreviewContent.AppOrigin + ";", csp);
+        Assert.DoesNotContain("unsafe-eval", csp);
+        Assert.DoesNotContain("'unsafe-inline' " + PreviewContent.AppOrigin + ";", csp.Split("script-src")[1].Split(';')[0]);
+        Assert.Contains("connect-src " + PreviewContent.AppOrigin + ";", csp);
         Assert.DoesNotContain("https:;", csp);
         Assert.DoesNotContain("*", csp);
     }

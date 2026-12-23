@@ -1,0 +1,16 @@
+{
+  "name": "mdz-winprev-web",
+  "private": true,
+  "description": "The page script of the File Explorer preview: MDZip's own reading view (@mdzip/editor), bundled into one file the preview handler serves from memory.",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@mdzip/editor": "2.8.0",
+    "mermaid": "^12.2.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.27.7"
+  }
+}

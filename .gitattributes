@@ -1,0 +1,3 @@
+
+# Built from web/ (see src/mdz.WinPrev/Web/README.md): no diffs, no line-ending changes.
+src/mdz.WinPrev/Web/*.js -text -diff linguist-generated

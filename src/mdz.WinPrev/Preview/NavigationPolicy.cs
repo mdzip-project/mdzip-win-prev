@@ -13,16 +13,15 @@ internal enum NavigationDecision
 }
 
 /// <summary>
-/// The preview shows its opening page and, when the user clicks a link to one,
-/// another Markdown file of the same archive. A link the user clicks to a web
-/// page or an email address opens outside the preview; anything else (other
-/// files, other schemes, navigation the page starts itself) is blocked.
+/// The preview shows its one page; the view moves between an archive's documents
+/// within it. A link the user clicks to a web page or an email address opens
+/// outside the preview; anything else (other files, other schemes, navigation
+/// the page starts itself) is blocked.
 /// </summary>
 internal static class NavigationPolicy
 {
     /// <param name="isDocument">The URL is the opening page.</param>
-    /// <param name="isPage">The URL is another Markdown page of the preview.</param>
-    public static NavigationDecision Decide(Uri? uri, bool isDocument, bool isUserInitiated, bool isPage = false)
+    public static NavigationDecision Decide(Uri? uri, bool isDocument, bool isUserInitiated)
     {
         if (uri is null || !uri.IsAbsoluteUri)
             return NavigationDecision.Block;
@@ -32,9 +31,6 @@ internal static class NavigationPolicy
 
         if (!isUserInitiated)
             return NavigationDecision.Block;
-
-        if (isPage)
-            return NavigationDecision.Allow;
 
         return uri.Scheme is "http" or "https" or "mailto" && !PreviewContent.IsOwnOrigin(uri)
             ? NavigationDecision.OpenExternally

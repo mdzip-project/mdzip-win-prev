@@ -138,7 +138,10 @@ internal sealed class PreviewPanel : UserControl
     private void Configure(CoreWebView2 core, CoreWebView2Environment env)
     {
         var settings = core.Settings;
-        settings.IsScriptEnabled = false;
+        // Only the preview's own scripts run: the page's CSP allows no others
+        // (see PreviewContent.ContentSecurityPolicy) and the view sanitizes what
+        // it renders.
+        settings.IsScriptEnabled = true;
         settings.AreDefaultScriptDialogsEnabled = false;
         settings.IsWebMessageEnabled = false;
         settings.AreHostObjectsAllowed = false;
@@ -177,8 +180,7 @@ internal sealed class PreviewPanel : UserControl
         {
             var uri = TryUri(e.Uri);
             var isDocument = uri is not null && _content?.IsDocument(uri) == true;
-            var isPage = uri is not null && _content?.IsPage(uri) == true;
-            var decision = NavigationPolicy.Decide(uri, isDocument, e.IsUserInitiated, isPage);
+            var decision = NavigationPolicy.Decide(uri, isDocument, e.IsUserInitiated);
             if (decision == NavigationDecision.Allow)
                 return;
             e.Cancel = true;

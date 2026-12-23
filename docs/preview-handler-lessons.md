@@ -156,7 +156,7 @@ separate follow-up change.
 - WebView2 host: `src/mdz.WinPrev/PreviewPanel.cs`
 - Request routing and navigation policy: `src/mdz.WinPrev/Preview/`
 - Test harness: `tools/PreviewHarness`
-- Markdown-to-HTML renderer: `src/mdz.WinPrev/MdzRenderer.cs`
+- Rendering: the page script built from `web/` (MDZip's reading view, `@mdzip/editor`), embedded from `src/mdz.WinPrev/Web/`
 - Prior failed/experimental attempts (both moved to the workspace archive):
   - `../archive/mdzip-win-preview`
   - `../archive/mdz-win-preview` — the LocalServer32 + WebView2 attempt; it

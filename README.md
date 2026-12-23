@@ -6,17 +6,22 @@ MDZip previewer for Windows file explorer
 `mdzip-win-prev` is a Windows Shell **preview handler** for `.mdz` (MarkdownZip)
 files, and for plain Markdown (`.md`, `.markdown`, `.mdown`, `.mkdn`, `.mkd`, `.mdwn`, `.mdtxt`, `.mdtext`: the extensions PowerToys' Markdown previewer handles). When a file is selected in
 Windows File Explorer (or any preview-handler–aware host such as Outlook or
-Total Commander), the handler renders the Markdown and shows it in the preview
-pane, following the system's light or dark theme.
+Total Commander), the handler shows it in the preview pane with MDZip's own
+read-only reading view, [`@mdzip/editor`](https://www.npmjs.com/package/@mdzip/editor),
+the same one MDZip Studio and mdzip.org use. A preview looks and behaves as the
+document does in Studio: the same Markdown rendering, front matter table,
+Mermaid diagrams, inline SVG links and code highlighting, following the
+system's light or dark theme.
 
 - **Document mode** `.mdz`: the entry point is shown.
-- **Project mode** `.mdz`: the entry point is shown with a list of the
-  archive's documents above it; each opens as a page of its own (they are never
-  merged, MDZip spec §5.7.3). An archive with no entry point opens on the list.
+- **Project mode** `.mdz`: the view's file list opens each of the archive's
+  documents (they are never merged, MDZip spec §5.7.3), and links between them
+  work.
 - A manifest `mode` the spec doesn't define (including wrong casing such as
   `"PROJECT"`) shows a message instead: the spec forbids falling back to
   document mode.
-- YAML front matter (a leading `---` block) is not rendered.
+- A plain Markdown file's relative images (`pics/a.png`, `../shared/b.png`)
+  are shown from its folder.
 
 ## Installation
 
@@ -45,8 +50,9 @@ development — see [Manual installation](#manual-installation-standalone--devel
 | `PreviewHandlerBase` | The COM plumbing: `IPreviewHandler`, `IInitializeWithFile`, `IOleWindow`, `IObjectWithSite`, `IPreviewHandlerVisuals` |
 | `MdzPreviewHandler` | CLSID `{CA7A244F-7A83-4B5E-9D7A-9F13EF5E8B3A}`, for `.mdz` |
 | `MarkdownPreviewHandler` | CLSID `{5B4B0C7E-2B53-4E43-9C3E-3F7C1A6D2E91}`, for the Markdown extensions (a class of its own, so plain Markdown never picks up `.mdz` behaviour) |
-| `MdzRenderer`, `MarkdownFileRenderer` | Markdown to HTML with [Markdig](https://github.com/xoofx/markdig); `.mdz` reading with [`mdzip-core`](https://github.com/mdzip-project/mdzip-core) |
-| `PreviewContent` | One preview's page and assets, and the answer to every request the page makes (UI-free, unit-tested) |
+| `MdzArchiveCheck` | The `.mdz` mode and entry-point checks, with [`mdzip-core`](https://github.com/mdzip-project/mdzip-core) |
+| `PreviewContent` | One preview's page, file and assets, and the answer to every request the page makes (UI-free, unit-tested) |
+| `Web/` (built from [`web/`](web/)) | The page script: `@mdzip/editor`'s reading view, plus Mermaid, embedded in the DLL; see [Web/README.md](src/mdz.WinPrev/Web/README.md) |
 | `PreviewPanel` | WinForms control hosting **WebView2**, with a plain-text fallback |
 | `PreviewUiThread`, `WebViewHost` | One STA UI thread and one WebView2 environment per prevhost.exe |
 
@@ -54,21 +60,28 @@ The handler is an `InprocServer32` COM server (`mdz.WinPrev.comhost.dll`) run
 in a `prevhost.exe` surrogate (AppID `DllSurrogate`); see
 [docs/preview-handler-lessons.md](docs/preview-handler-lessons.md).
 
-**Nothing is written to disk.** The page is served from memory at a virtual
-origin, `https://preview.mdzip.invalid/`, at the entry point's own path, so its
-relative links resolve as in the archive. Every request the page makes goes
-through WebView2's `WebResourceRequested` and is answered by `PreviewContent`:
-images, styles, fonts and media from the open archive (or, for `.md`, from the
-file's folder and the folders above it, image and media types only); anything
-else gets 404, and any other origin 403.
+**Nothing is written to disk.** Every request the page makes goes through
+WebView2's `WebResourceRequested` and is answered from memory by
+`PreviewContent`, at two virtual origins that never resolve:
 
-**Nothing runs and nothing reaches the network.** WebView2 scripts are off, the
-page carries a `Content-Security-Policy` (`default-src 'none'`, `script-src
-'none'`, assets from the preview origin only), and the browser resolves no host
-names. Navigation is limited to the page, and to the archive's other Markdown
-files when the user clicks a link to one; a clicked `http(s)`/`mailto` link
-opens in the default browser or mail app. Downloads, permissions, dev tools,
-autofill and most of the context menu are off.
+- `https://app.mdzip.invalid/` serves the page's scripts, from the DLL, and the
+  file itself, read once. The view reads an `.mdz` in memory, images included.
+- `https://preview.mdzip.invalid/` serves the page. For `.md` it sits at the
+  file's path, and the origin also serves the file's folder and the folders
+  above it, image and media types only.
+
+Anything else gets 404, and any other origin 403.
+
+**Only the preview's own scripts run, and nothing reaches the network.** The
+page carries a `Content-Security-Policy` that allows scripts from
+`app.mdzip.invalid` only (no inline script, no `eval`), images, styles and
+fonts from the two origins or inline, and no other requests; the browser
+resolves no host names. The view sanitizes what it renders (DOMPurify, Studio's
+policy), so a script inside a document never runs. Navigation is limited to
+the page (the view moves between an archive's documents itself); a clicked
+`http(s)`/`mailto` link opens in the default browser or mail app. Downloads,
+permissions, dev tools, autofill, host objects, web messages and most of the
+context menu are off.
 
 WebView2 keeps its profile in `%LOCALAPPDATA%\MDZip\PreviewHandler\WebView2`
 (one subfolder per DPI awareness of the host window: `PerMonitor`, `System`, `Unaware`),
@@ -87,6 +100,10 @@ saying so.
 ```powershell
 dotnet build src/mdz.WinPrev/mdz.WinPrev.csproj -c Release
 ```
+
+The page script in `src/mdz.WinPrev/Web/` is committed, so a build needs no
+Node.js. To update `@mdzip/editor` or Mermaid, see
+[Web/README.md](src/mdz.WinPrev/Web/README.md).
 
 For the Windows COM host (`mdz.WinPrev.comhost.dll`) used by the registration
 scripts, build on Windows:
@@ -165,7 +182,8 @@ tools\PreviewHarness\bin\Release\net10.0-windows\PreviewHarness.exe --comhost pu
 | Package | Purpose |
 |---------|---------|
 | [`mdzip-core`](https://www.nuget.org/packages/mdzip-core) `1.3.3` | .mdz archive reading, manifest parsing, entry-point resolution |
-| [`Markdig`](https://www.nuget.org/packages/Markdig) `0.40.0` | Markdown-to-HTML rendering with advanced extensions (tables, code highlighting anchors, …) and YAML front matter |
+| [`@mdzip/editor`](https://www.npmjs.com/package/@mdzip/editor) `2.8.0` (npm, bundled into `Web/preview.js`) | The reading view: Markdown rendering, sanitizing, project navigation; see [`web/`](web/) |
+| [`mermaid`](https://www.npmjs.com/package/mermaid) (npm, `Web/mermaid.min.js`) | Diagrams, loaded only for a document that has one |
 | [`Microsoft.Web.WebView2`](https://www.nuget.org/packages/Microsoft.Web.WebView2) `1.0.3967.48` | The preview surface (WinForms control; the WPF assembly is left out) |
 
 ## License
