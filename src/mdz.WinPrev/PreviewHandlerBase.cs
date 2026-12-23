@@ -199,8 +199,12 @@ public abstract class PreviewHandlerBase :
         if (_panel is not null)
             return;
 
+        var parent = _parentHwnd;
         _panel = PreviewUiThread.Invoke(() =>
         {
+            // The panel's windows (and the WebView2 ones created inside it later)
+            // take the DPI awareness of the window they will live in.
+            PreviewUiThread.MatchDpiAwareness(parent);
             var panel = new PreviewPanel();
             panel.CreateControl();
             return panel;
@@ -273,8 +277,15 @@ public abstract class PreviewHandlerBase :
         }
     }
 
-    [DllImport("user32.dll")]
-    private static extern IntPtr SetParent(IntPtr hWndChild, IntPtr hWndNewParent);
+    [DllImport("user32.dll", EntryPoint = "SetParent", SetLastError = true)]
+    private static extern IntPtr SetParentNative(IntPtr hWndChild, IntPtr hWndNewParent);
+
+    /// <summary>Parents the panel, logging a failure (for example a DPI awareness mismatch).</summary>
+    private static void SetParent(IntPtr child, IntPtr parent)
+    {
+        if (SetParentNative(child, parent) == IntPtr.Zero && Marshal.GetLastPInvokeError() is var error and not 0)
+            Log.Write($"SetParent failed: error {error}");
+    }
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
