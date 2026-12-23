@@ -1,161 +1,273 @@
+using System.Diagnostics;
+using System.Drawing;
 using System.Windows.Forms;
+using MDZip.WinPrev.Preview;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
 
 namespace MDZip.WinPrev;
 
 /// <summary>
-/// A Windows Forms panel that displays HTML content using the built-in
-/// <see cref="WebBrowser"/> control.
+/// The preview surface: a WebView2 that shows one <see cref="PreviewContent"/>,
+/// answering every request itself from memory, with scripts, navigation,
+/// downloads and the network shut off. Falls back to a plain text message when
+/// the WebView2 runtime is missing or fails. Lives on <see cref="PreviewUiThread"/>.
 /// </summary>
 internal sealed class PreviewPanel : UserControl
 {
-    private readonly WebBrowser? _browser;
-    private readonly RichTextBox? _fallbackText;
+    private static readonly HashSet<string> MenuItemsKept = new(StringComparer.Ordinal)
+    {
+        "copy", "selectAll", "copyImage", "copyLinkLocation",
+    };
+
+    private readonly Color _background;
+    private WebView2? _webView;
+    private Label? _fallback;
+    private PreviewContent? _content;
+    private bool _initializing;
+    private bool _ready;
+    private bool _closed;
 
     public PreviewPanel()
     {
-        try
-        {
-            _browser = new WebBrowser
-            {
-                Dock = DockStyle.Fill,
-                IsWebBrowserContextMenuEnabled = false,
-                WebBrowserShortcutsEnabled = false,
-                AllowNavigation = false,
-                AllowWebBrowserDrop = false,
-                ScrollBarsEnabled = true,
-            };
-
-            Controls.Add(_browser);
-        }
-        catch
-        {
-            _fallbackText = CreateFallbackTextBox();
-            Controls.Add(_fallbackText);
-        }
-
+        var dark = WebViewHost.SystemUsesDarkTheme();
+        _background = dark ? Color.FromArgb(0x1e, 0x1e, 0x1e) : Color.White;
+        BackColor = _background;
+        ForeColor = dark ? Color.FromArgb(0xd4, 0xd4, 0xd4) : Color.FromArgb(0x1a, 0x1a, 0x1a);
         Dock = DockStyle.Fill;
     }
 
-    private static RichTextBox CreateFallbackTextBox()
+    /// <summary>Shows <paramref name="content"/>, which the panel then owns and disposes.</summary>
+    public void Show(PreviewContent content)
     {
-        return new RichTextBox
+        if (_closed)
         {
-            Dock = DockStyle.Fill,
-            BorderStyle = BorderStyle.None,
-            ReadOnly = true,
-            DetectUrls = true,
-            BackColor = System.Drawing.Color.White,
-            ForeColor = System.Drawing.Color.FromArgb(26, 26, 26),
-            Font = new System.Drawing.Font("Segoe UI", 10F),
-            WordWrap = true,
-            ScrollBars = RichTextBoxScrollBars.Vertical,
-        };
-    }
-
-    /// <summary>
-    /// Displays rendered document HTML. With <paramref name="folder"/> (the preview's
-    /// temp folder), the HTML is written there and shown in a sandboxed iframe, so the
-    /// browser never runs scripts from the document (MDZip spec 13.2). The WebBrowser
-    /// control runs them otherwise, and its download-control ambient property is not
-    /// reachable from .NET's WebBrowserSite. Both pages are files so they share a
-    /// security zone; an iframe from a file inside an about:blank page doesn't load.
-    /// </summary>
-    public void ShowHtml(string html, string? folder = null)
-    {
-        if (_browser is not null)
-        {
-            _browser.AllowNavigation = true;
-            if (folder is null)
-            {
-                _browser.DocumentText = html;
-            }
-            else
-            {
-                var stem = "~mdz-preview-" + Guid.NewGuid().ToString("N");
-                File.WriteAllText(Path.Combine(folder, stem + "-document.html"), html, System.Text.Encoding.UTF8);
-                var page = Path.Combine(folder, stem + ".html");
-                File.WriteAllText(page, SandboxPage(stem + "-document.html"), System.Text.Encoding.UTF8);
-                _browser.Navigate(new Uri(page));
-            }
-            _browser.AllowNavigation = false;
+            content.Dispose();
             return;
         }
 
-        if (_fallbackText is null)
-            return;
+        _content?.Dispose();
+        _content = content;
 
-        _fallbackText.Text = HtmlToReadableText(html);
-        _fallbackText.SelectionStart = 0;
-        _fallbackText.SelectionLength = 0;
+        if (_ready)
+            Navigate();
+        else if (_fallback is null && !_initializing)
+            StartWebView();
     }
 
-    /// <summary>
-    /// The outer page: a full-size iframe whose sandbox omits allow-scripts (and forms,
-    /// popups and top navigation). allow-same-origin lets the document load its images
-    /// from the same folder. IE=edge is needed for the sandbox attribute (IE 10+).
-    /// </summary>
-    internal static string SandboxPage(string documentFileName) =>
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\">" +
-        "<meta http-equiv=\"X-UA-Compatible\" content=\"IE=edge\">" +
-        "<style>html,body,iframe{margin:0;padding:0;border:0;width:100%;height:100%;overflow:hidden;display:block}</style>" +
-        "</head><body>" +
-        $"<iframe sandbox=\"allow-same-origin\" src=\"{System.Net.WebUtility.HtmlEncode(documentFileName)}\"></iframe>" +
-        "</body></html>";
-
-    /// <summary>Displays a plain-text error or informational message.</summary>
+    /// <summary>Shows a message: in the page when WebView2 works, else as plain text.</summary>
     public void ShowMessage(string heading, string detail)
     {
-        var html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>" +
-            "body { font-family: -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif; padding: 24px; color: #1a1a1a; background: #fff; }" +
-            "h2 { color: #b91c1c; margin-bottom: 8px; }" +
-            "p { color: #374151; line-height: 1.6; }" +
-            "</style></head><body>" +
-            $"<h2>{heading}</h2><p>{detail}</p>" +
-            "</body></html>";
+        if (_fallback is not null)
+            ShowFallback(heading + Environment.NewLine + Environment.NewLine + detail);
+        else
+            Show(PreviewContent.ForMessage(heading, detail));
+    }
 
-        ShowHtml(html);
+    private async void StartWebView()
+    {
+        _initializing = true;
+        try
+        {
+            if (WebViewHost.RuntimeVersion() is null)
+            {
+                Log.Write("WebView2 runtime not found");
+                ShowFallback(
+                    "Preview unavailable" + Environment.NewLine + Environment.NewLine +
+                    "File Explorer previews of Markdown and MDZip files need the Microsoft Edge WebView2 Runtime, " +
+                    "which isn't installed on this PC. It comes with Windows 11; on Windows 10 you can get it " +
+                    "from Microsoft at https://developer.microsoft.com/microsoft-edge/webview2/.");
+                return;
+            }
+
+            var env = await WebViewHost.GetEnvironmentAsync();
+            if (_closed)
+                return;
+
+            _webView = new WebView2
+            {
+                Dock = DockStyle.Fill,
+                DefaultBackgroundColor = _background,
+            };
+            Controls.Add(_webView);
+
+            await _webView.EnsureCoreWebView2Async(env);
+            if (_closed)
+                return;
+
+            Configure(_webView.CoreWebView2, env);
+            _ready = true;
+            Log.Write("WebView2 controller ready");
+            Navigate();
+        }
+        catch (Exception ex) when (_closed)
+        {
+            Log.Write("WebView2 initialization ended by unload: " + ex.GetType().Name);
+        }
+        catch (Exception ex)
+        {
+            Log.Write("WebView2 initialization failed: " + ex);
+            _webView?.Dispose();
+            _webView = null;
+            ShowFallback(
+                "Preview unavailable" + Environment.NewLine + Environment.NewLine +
+                "The Microsoft Edge WebView2 Runtime could not start: " + ex.Message);
+        }
+        finally
+        {
+            _initializing = false;
+        }
+    }
+
+    private void Configure(CoreWebView2 core, CoreWebView2Environment env)
+    {
+        var settings = core.Settings;
+        settings.IsScriptEnabled = false;
+        settings.AreDefaultScriptDialogsEnabled = false;
+        settings.IsWebMessageEnabled = false;
+        settings.AreHostObjectsAllowed = false;
+        settings.AreDevToolsEnabled = false;
+        settings.IsStatusBarEnabled = false;
+        settings.IsBuiltInErrorPageEnabled = false;
+        settings.IsPasswordAutosaveEnabled = false;
+        settings.IsGeneralAutofillEnabled = false;
+        settings.IsSwipeNavigationEnabled = false;
+        settings.AreBrowserAcceleratorKeysEnabled = false;
+        settings.IsReputationCheckingRequired = false;
+
+        // Every request, whatever its origin, is answered here: the page and its
+        // assets from memory, anything else refused.
+        core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
+        core.WebResourceRequested += (_, e) =>
+        {
+            PreviewResponse response;
+            try
+            {
+                var uri = new Uri(e.Request.Uri);
+                response = _content?.Handle(uri) ?? PreviewResponse.NotFound();
+                if (response.StatusCode == 403)
+                    Log.Write("Blocked request: " + e.Request.Uri);
+            }
+            catch (Exception ex)
+            {
+                Log.Write("Request failed: " + ex.Message);
+                response = PreviewResponse.NotFound();
+            }
+            e.Response = env.CreateWebResourceResponse(
+                new MemoryStream(response.Body), response.StatusCode, response.ReasonPhrase, response.HeaderBlock());
+        };
+
+        core.NavigationStarting += (_, e) =>
+        {
+            var uri = TryUri(e.Uri);
+            var isDocument = uri is not null && _content?.IsDocument(uri) == true;
+            var isPage = uri is not null && _content?.IsPage(uri) == true;
+            var decision = NavigationPolicy.Decide(uri, isDocument, e.IsUserInitiated, isPage);
+            if (decision == NavigationDecision.Allow)
+                return;
+            e.Cancel = true;
+            if (decision == NavigationDecision.OpenExternally)
+                OpenExternally(uri!);
+        };
+
+        core.NewWindowRequested += (_, e) =>
+        {
+            e.Handled = true;
+            var uri = TryUri(e.Uri);
+            if (NavigationPolicy.Decide(uri, isDocument: false, e.IsUserInitiated) == NavigationDecision.OpenExternally)
+                OpenExternally(uri!);
+        };
+
+        core.DownloadStarting += (_, e) => e.Cancel = true;
+        core.PermissionRequested += (_, e) => e.State = CoreWebView2PermissionState.Deny;
+        core.ContextMenuRequested += (_, e) =>
+        {
+            var items = e.MenuItems;
+            for (var i = items.Count - 1; i >= 0; i--)
+            {
+                if (!MenuItemsKept.Contains(items[i].Name))
+                    items.RemoveAt(i);
+            }
+            if (items.Count == 0)
+                e.Handled = true;
+        };
+
+        core.ProcessFailed += (_, e) =>
+        {
+            Log.Write($"WebView2 process failed kind={e.ProcessFailedKind} reason={e.Reason}");
+            if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited)
+            {
+                WebViewHost.Reset();
+                _ready = false;
+                ShowFallback("Preview unavailable" + Environment.NewLine + Environment.NewLine +
+                    "The preview stopped unexpectedly. Select the file again to retry.");
+            }
+            else if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited && _ready)
+            {
+                Navigate();
+            }
+        };
+    }
+
+    private void Navigate()
+    {
+        if (_webView?.CoreWebView2 is { } core && _content is not null)
+            core.Navigate(_content.DocumentUrl.AbsoluteUri);
+    }
+
+    private void ShowFallback(string text)
+    {
+        if (_closed)
+            return;
+        if (_webView is not null)
+        {
+            Controls.Remove(_webView);
+            _webView.Dispose();
+            _webView = null;
+        }
+
+        if (_fallback is null)
+        {
+            _fallback = new Label
+            {
+                Dock = DockStyle.Fill,
+                Padding = new Padding(24),
+                Font = new Font("Segoe UI", 10F),
+                BackColor = _background,
+                ForeColor = ForeColor,
+                AutoSize = false,
+            };
+            Controls.Add(_fallback);
+        }
+        _fallback.Text = text;
+    }
+
+    private static Uri? TryUri(string? value) =>
+        Uri.TryCreate(value, UriKind.Absolute, out var uri) ? uri : null;
+
+    private static void OpenExternally(Uri uri)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true })?.Dispose();
+        }
+        catch (Exception ex)
+        {
+            Log.Write("Opening link failed: " + ex.Message);
+        }
     }
 
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
-            _browser?.Dispose();
-            _fallbackText?.Dispose();
+            _closed = true;
+            _webView?.Dispose();
+            _webView = null;
+            _fallback?.Dispose();
+            _content?.Dispose();
+            _content = null;
         }
         base.Dispose(disposing);
-    }
-
-    private static string HtmlToReadableText(string html)
-    {
-        var text = html
-            .Replace("\r", string.Empty)
-            .Replace("<br>", "\n", StringComparison.OrdinalIgnoreCase)
-            .Replace("<br/>", "\n", StringComparison.OrdinalIgnoreCase)
-            .Replace("<br />", "\n", StringComparison.OrdinalIgnoreCase)
-            .Replace("</p>", "\n\n", StringComparison.OrdinalIgnoreCase)
-            .Replace("</h1>", "\n\n", StringComparison.OrdinalIgnoreCase)
-            .Replace("</h2>", "\n\n", StringComparison.OrdinalIgnoreCase)
-            .Replace("</h3>", "\n\n", StringComparison.OrdinalIgnoreCase)
-            .Replace("</li>", "\n", StringComparison.OrdinalIgnoreCase)
-            .Replace("<li>", "- ", StringComparison.OrdinalIgnoreCase)
-            .Replace("</tr>", "\n", StringComparison.OrdinalIgnoreCase)
-            .Replace("</td>", "\t", StringComparison.OrdinalIgnoreCase)
-            .Replace("</th>", "\t", StringComparison.OrdinalIgnoreCase);
-
-        text = System.Text.RegularExpressions.Regex.Replace(
-            text,
-            "<head>.*?</head>",
-            string.Empty,
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline);
-
-        text = System.Text.RegularExpressions.Regex.Replace(
-            text,
-            "<[^>]+>",
-            string.Empty,
-            System.Text.RegularExpressions.RegexOptions.Singleline);
-
-        text = System.Net.WebUtility.HtmlDecode(text);
-        return System.Text.RegularExpressions.Regex.Replace(text.Trim(), "\n{3,}", "\n\n");
     }
 }

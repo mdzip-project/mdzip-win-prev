@@ -1,0 +1,280 @@
+using System.Runtime.InteropServices;
+using MDZip.WinPrev.ComInterop;
+using MDZip.WinPrev.Preview;
+
+namespace MDZip.WinPrev;
+
+/// <summary>
+/// The shell preview-handler COM plumbing shared by the .mdz and .md handlers:
+/// <see cref="IPreviewHandler"/>, <see cref="IInitializeWithFile"/>,
+/// <see cref="IOleWindow"/>, <see cref="IObjectWithSite"/> and
+/// <see cref="IPreviewHandlerVisuals"/>. A subclass says only how a file becomes
+/// a <see cref="PreviewContent"/>.
+/// </summary>
+/// <remarks>
+/// The handler is an InprocServer32 loaded into prevhost.exe (AppID
+/// <c>DllSurrogate</c>). Its panel lives on <see cref="PreviewUiThread"/> and is
+/// parented into the window Explorer gives it. Registration never happens here:
+/// install scripts or an installer do it, so the handler makes no machine changes.
+/// </remarks>
+// Not ComVisible itself (comhost would want a CLSID for it); the sealed
+// subclasses are, and expose these interfaces.
+public abstract class PreviewHandlerBase :
+    IPreviewHandler,
+    IInitializeWithFile,
+    IOleWindow,
+    IObjectWithSite,
+    IPreviewHandlerVisuals
+{
+    private string? _filePath;
+    private IntPtr _parentHwnd;
+    private RECT _previewRect;
+    private PreviewPanel? _panel;
+    private IntPtr _panelHandle;
+    private object? _site;
+
+    protected PreviewHandlerBase()
+    {
+        Log.Write($"{GetType().Name} constructed");
+    }
+
+    /// <summary>Renders the file. Runs on the COM thread; may throw.</summary>
+    private protected abstract PreviewContent CreateContent(string filePath);
+
+    // -------------------------------------------------------------------------
+    // IInitializeWithFile
+    // -------------------------------------------------------------------------
+
+    void IInitializeWithFile.Initialize(string pszFilePath, uint grfMode)
+    {
+        Log.Write($"Initialize file='{pszFilePath}' mode={grfMode}");
+        _filePath = pszFilePath;
+    }
+
+    // -------------------------------------------------------------------------
+    // IPreviewHandler
+    // -------------------------------------------------------------------------
+
+    void IPreviewHandler.SetWindow(IntPtr hwnd, ref RECT prc)
+    {
+        Log.Write($"SetWindow hwnd={hwnd} rect={FormatRect(prc)}");
+        _parentHwnd = hwnd;
+        _previewRect = prc;
+        if (_panel is not null && hwnd != IntPtr.Zero)
+            SetParent(_panelHandle, hwnd);
+        UpdatePanelBounds();
+    }
+
+    void IPreviewHandler.SetRect(ref RECT prc)
+    {
+        _previewRect = prc;
+        UpdatePanelBounds();
+    }
+
+    void IPreviewHandler.DoPreview()
+    {
+        Log.Write($"DoPreview file='{_filePath ?? "<null>"}'");
+        if (string.IsNullOrEmpty(_filePath))
+            return;
+
+        EnsurePanelCreated();
+        var panel = _panel!;
+
+        PreviewContent? content = null;
+        string? heading = null, detail = null;
+        try
+        {
+            content = CreateContent(_filePath);
+        }
+        catch (UnsupportedModeException ex)
+        {
+            heading = "Unsupported archive mode";
+            detail = ex.Message;
+        }
+        catch (Exception ex)
+        {
+            Log.Write("Render failed: " + ex);
+            heading = "Preview unavailable";
+            detail = "The file could not be previewed: " + ex.Message;
+        }
+
+        PreviewUiThread.Post(() =>
+        {
+            if (panel.IsDisposed)
+            {
+                content?.Dispose();
+                return;
+            }
+            if (content is not null)
+                panel.Show(content);
+            else
+                panel.ShowMessage(heading!, detail!);
+        });
+    }
+
+    void IPreviewHandler.Unload()
+    {
+        Log.Write("Unload");
+        DisposePanel();
+        _filePath = null;
+    }
+
+    void IPreviewHandler.SetFocus()
+    {
+        var panel = _panel;
+        if (panel is not null)
+            PreviewUiThread.Post(() => { if (!panel.IsDisposed) panel.Focus(); });
+    }
+
+    void IPreviewHandler.QueryFocus(out IntPtr phwnd)
+    {
+        phwnd = _panelHandle;
+    }
+
+    [PreserveSig]
+    uint IPreviewHandler.TranslateAccelerator(ref MSG pmsg)
+    {
+        // S_FALSE: not handled; let the host have it.
+        return 1;
+    }
+
+    // -------------------------------------------------------------------------
+    // IOleWindow
+    // -------------------------------------------------------------------------
+
+    void IOleWindow.GetWindow(out IntPtr phwnd)
+    {
+        phwnd = _panelHandle;
+    }
+
+    void IOleWindow.ContextSensitiveHelp(bool fEnterMode) { /* not implemented */ }
+
+    // -------------------------------------------------------------------------
+    // IObjectWithSite
+    // -------------------------------------------------------------------------
+
+    void IObjectWithSite.SetSite(object? pUnkSite)
+    {
+        _site = pUnkSite;
+    }
+
+    void IObjectWithSite.GetSite(ref Guid riid, out IntPtr ppvSite)
+    {
+        ppvSite = IntPtr.Zero;
+
+        if (_site is null)
+        {
+            Marshal.ThrowExceptionForHR(unchecked((int)0x80004005)); // E_FAIL
+            return;
+        }
+
+        var unknown = Marshal.GetIUnknownForObject(_site);
+        try
+        {
+            Marshal.QueryInterface(unknown, ref riid, out ppvSite);
+        }
+        finally
+        {
+            Marshal.Release(unknown);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // IPreviewHandlerVisuals: the page follows the system theme itself
+    // (prefers-color-scheme), so the host's colours and font aren't needed.
+    // -------------------------------------------------------------------------
+
+    void IPreviewHandlerVisuals.SetBackgroundColor(uint color) { }
+
+    void IPreviewHandlerVisuals.SetFont(ref LOGFONT plf) { }
+
+    void IPreviewHandlerVisuals.SetTextColor(uint color) { }
+
+    // -------------------------------------------------------------------------
+    // Helpers
+    // -------------------------------------------------------------------------
+
+    private void EnsurePanelCreated()
+    {
+        if (_panel is not null)
+            return;
+
+        _panel = PreviewUiThread.Invoke(() =>
+        {
+            var panel = new PreviewPanel();
+            panel.CreateControl();
+            return panel;
+        });
+        _panelHandle = PreviewUiThread.Invoke(() => _panel.Handle);
+        Log.Write($"PreviewPanel handle={_panelHandle}");
+
+        if (_parentHwnd != IntPtr.Zero)
+        {
+            SetParent(_panelHandle, _parentHwnd);
+            UpdatePanelBounds();
+            var panel = _panel;
+            PreviewUiThread.Post(() => { if (!panel.IsDisposed) panel.Show(); });
+        }
+    }
+
+    private void UpdatePanelBounds()
+    {
+        var panel = _panel;
+        if (panel is null)
+            return;
+
+        var rect = _previewRect;
+        if ((rect.Right - rect.Left <= 0 || rect.Bottom - rect.Top <= 0) &&
+            _parentHwnd != IntPtr.Zero &&
+            GetClientRect(_parentHwnd, out var parentRect))
+        {
+            rect = parentRect;
+        }
+
+        PreviewUiThread.Post(() =>
+        {
+            if (!panel.IsDisposed)
+                panel.SetBounds(rect.Left, rect.Top, Math.Max(0, rect.Right - rect.Left), Math.Max(0, rect.Bottom - rect.Top));
+        });
+    }
+
+    private void DisposePanel()
+    {
+        var panel = _panel;
+        if (panel is null)
+            return;
+        _panel = null;
+        _panelHandle = IntPtr.Zero;
+
+        // Waits briefly so the old page is gone before the next file's appears,
+        // without blocking Explorer if the UI thread is busy.
+        // A monitor, not an event: nothing to dispose (and no kernel handle to
+        // leak) if the wait times out before the callback runs.
+        var gate = new object();
+        var done = false;
+        PreviewUiThread.Post(() =>
+        {
+            try { panel.Dispose(); }
+            catch (Exception ex) { Log.Write("Panel dispose failed: " + ex.Message); }
+            finally
+            {
+                lock (gate) { done = true; Monitor.PulseAll(gate); }
+            }
+        });
+        lock (gate)
+        {
+            if (!done && !Monitor.Wait(gate, TimeSpan.FromSeconds(2)))
+                Log.Write("Panel dispose still running after 2s");
+        }
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetParent(IntPtr hWndChild, IntPtr hWndNewParent);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
+
+    private static string FormatRect(RECT rect) =>
+        $"{rect.Left},{rect.Top},{rect.Right},{rect.Bottom}";
+}

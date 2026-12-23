@@ -17,15 +17,19 @@ The current `mdz.WinPrev` implementation works with this shape:
 - The COM class implements the core preview handler interfaces directly:
   `IPreviewHandler`, `IInitializeWithFile`, `IOleWindow`, `IObjectWithSite`, and
   `IPreviewHandlerVisuals`.
-- The preview UI is created on a dedicated STA WinForms thread with its own
-  `Application.Run` message loop.
+- The preview UI lives on a dedicated STA WinForms thread with its own
+  `Application.Run` message loop. Since the WebView2 migration (#2) it is one
+  thread per prevhost.exe (`PreviewUiThread`), not one per preview, so the
+  WebView2 environment and browser process are created once and each preview
+  only creates a controller.
 - The preview HWND is parented into the Explorer-provided preview window.
-- Rendered Markdown is displayed with the legacy WinForms `WebBrowser` control.
-- Archive assets are extracted to a temporary folder and referenced with a
-  `file:///` base URI.
+- Rendered Markdown is displayed with WebView2, initialized after the panel's
+  handle exists, on the UI thread (`PreviewPanel`).
+- Assets are served from memory through `WebResourceRequested` on a virtual
+  origin; nothing is extracted to disk (`PreviewContent`).
 
-This combination is intentionally conservative. It keeps COM activation,
-WinForms lifetime, and rendered content display as simple as possible.
+The migration changed only the preview surface and asset loading; COM
+registration, the surrogate and the interfaces stayed as they were.
 
 ## Avoid Repeating
 
@@ -84,11 +88,39 @@ can be revisited. The current temp-folder extraction is simple and reliable; a
 custom virtual host or request-interception scheme should be treated as a
 separate follow-up change.
 
+## Learned in the WebView2 migration (December 2026)
+
+- `NavigateToString` is limited to 2 MB; serving the page itself through
+  `WebResourceRequested` has no limit and lets it carry a CSP header.
+- Unloading during WebView2 initialization is normal when the user clicks
+  through files: `EnsureCoreWebView2Async` then throws a `COMException`; check a
+  "closed" flag after every await and treat that as expected.
+- Each WebView2 controller leaves about one kernel handle behind after it is
+  disposed (measured with `tools/PreviewHarness --stress`: ~1.15 handles per
+  preview, memory flat, no stray browser processes). Reusing one controller
+  across previews would avoid it if it ever matters.
+- The WebView2 NuGet package references its WPF assembly unconditionally; the
+  project removes it (WindowsBase version conflict, and dead weight).
+- COM ignores an `AppID` (and so `DllSurrogate`) registered under HKCU, and an
+  HKCU-only CLSID came back "class not registered" for out-of-process
+  activation in testing. Per-user registration must point at Windows' own
+  preview-host AppID `{6d2b5079-2f0b-48dd-ab7f-97cec514d30b}`, as PowerToys does,
+  and that prevhost is shared with other handlers; a process can load only one
+  .NET runtime. Machine-wide registration with our own AppID avoids both.
+- A prevhost.exe that already loaded a CLSID keeps serving that DLL until it
+  exits, even after the registration points elsewhere: end it (or close the
+  Explorer windows) after re-registering.
+- comhost cannot load a self-contained runtime (`NETSDK1128`). A self-contained
+  build (needed for MSIX) needs a native loader that starts the bundled runtime
+  through hostfxr itself.
+
 ## Useful References
 
 - Current working COM registration: `scripts/install.ps1`
-- Current COM handler and STA UI thread: `src/mdz.WinPrev/MdzPreviewHandler.cs`
-- Current legacy browser host: `src/mdz.WinPrev/PreviewPanel.cs`
+- COM handlers and STA UI thread: `src/mdz.WinPrev/PreviewHandlerBase.cs`, `PreviewHandlers.cs`, `PreviewUiThread.cs`
+- WebView2 host: `src/mdz.WinPrev/PreviewPanel.cs`
+- Request routing and navigation policy: `src/mdz.WinPrev/Preview/`
+- Test harness: `tools/PreviewHarness`
 - Markdown-to-HTML renderer: `src/mdz.WinPrev/MdzRenderer.cs`
 - Prior failed/experimental attempts (both moved to the workspace archive):
   - `../archive/mdzip-win-preview`

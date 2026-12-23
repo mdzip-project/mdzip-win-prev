@@ -1,137 +1,123 @@
 <#
 .SYNOPSIS
-    Unregisters the MDZip Windows file explorer preview handler for .mdz files.
+    Unregisters the MDZip File Explorer preview handlers installed by install.ps1.
 
 .DESCRIPTION
-    Removes the registry entries installed by install.ps1.
+    Removes the .mdz and .md / .markdown registrations, and puts back the .md /
+    .markdown preview handlers that install.ps1 saved. Pass -CurrentUser to undo a
+    -CurrentUser install (HKCU); otherwise HKLM is cleaned and Administrator is needed.
+
+    Only entries that still point at the MDZip CLSIDs are removed.
 
 .EXAMPLE
-    .\uninstall.ps1
+    .\uninstall.ps1 -CurrentUser
 #>
 [CmdletBinding(SupportsShouldProcess)]
-param()
+param(
+    [switch] $CurrentUser
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$CLSID          = '{CA7A244F-7A83-4B5E-9D7A-9F13EF5E8B3A}'
-$APPID          = $CLSID
+$MDZ_CLSID      = '{CA7A244F-7A83-4B5E-9D7A-9F13EF5E8B3A}'
+$MD_CLSID       = '{5B4B0C7E-2B53-4E43-9C3E-3F7C1A6D2E91}'
+$APPID          = $MDZ_CLSID
 $PREVIEW_IID    = '{8895b1c6-b41f-4c1c-a562-0d564250836f}'
-$FILE_EXTENSION = '.mdz'
 $DEFAULT_PROGID = 'MDZip.Document'
 
-# ---------------------------------------------------------------------------
-# Administrator check
-# ---------------------------------------------------------------------------
+$hive    = if ($CurrentUser) { 'HKEY_CURRENT_USER' } else { 'HKEY_LOCAL_MACHINE' }
+$classes = "Registry::$hive\Software\Classes"
+$backup  = "Registry::$hive\Software\MDZip\WinPrev\PreviousPreviewHandlers"
 
-$principal = [Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()
-if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    Write-Error 'This script must be run as Administrator.'
+if (-not $CurrentUser) {
+    $principal = [Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()
+    if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        Write-Error 'Machine-wide uninstall must be run as Administrator (or pass -CurrentUser).'
+    }
 }
 
-# ---------------------------------------------------------------------------
-# Remove preview-handler list entry
-# ---------------------------------------------------------------------------
+function Get-Default([string] $Key) {
+    if (Test-Path $Key) { (Get-ItemProperty -Path $Key -Name '(Default)' -ErrorAction SilentlyContinue).'(Default)' } else { $null }
+}
 
-$listKey = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\PreviewHandlers'
+function Remove-KeyIfOurs([string] $Key, [string[]] $Values) {
+    if ((Get-Default $Key) -in $Values -and $PSCmdlet.ShouldProcess($Key, 'Remove registry key')) {
+        Remove-Item -Path $Key -Recurse
+        Write-Host "Removed $Key"
+    }
+}
 
-if (Test-Path $listKey) {
-    if ($PSCmdlet.ShouldProcess($listKey, "Remove $CLSID value")) {
-        $prop = Get-ItemProperty -Path $listKey -Name $CLSID -ErrorAction SilentlyContinue
-        if ($null -ne $prop) {
-            Remove-ItemProperty -Path $listKey -Name $CLSID
-            Write-Host "Removed PreviewHandlers entry."
+function Remove-Key([string] $Key) {
+    if ((Test-Path $Key) -and $PSCmdlet.ShouldProcess($Key, 'Remove registry key')) {
+        Remove-Item -Path $Key -Recurse
+        Write-Host "Removed $Key"
+    }
+}
+
+# Preview-handler list (HKLM only)
+if (-not $CurrentUser) {
+    $listKey = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\PreviewHandlers'
+    foreach ($clsid in $MDZ_CLSID, $MD_CLSID) {
+        if ((Get-ItemProperty -Path $listKey -Name $clsid -ErrorAction SilentlyContinue) -and $PSCmdlet.ShouldProcess($listKey, "Remove $clsid")) {
+            Remove-ItemProperty -Path $listKey -Name $clsid
         }
     }
 }
 
-# ---------------------------------------------------------------------------
-# Remove ShellEx key from .mdz association
-# ---------------------------------------------------------------------------
+# .mdz
+Remove-KeyIfOurs "$classes\.mdz\ShellEx\$PREVIEW_IID" @($MDZ_CLSID)
+if (-not $CurrentUser) {
+    $progId = Get-Default "$classes\.mdz"
+    if ([string]::IsNullOrWhiteSpace($progId)) { $progId = $DEFAULT_PROGID }
+    Remove-KeyIfOurs "$classes\$progId\ShellEx\$PREVIEW_IID" @($MDZ_CLSID)
+    $icon = Get-Default "$classes\$progId\DefaultIcon"
+    if ($icon -like '*mdz.WinPrev*' -or $icon -like '*mdzip-mark*') { Remove-Key "$classes\$progId\DefaultIcon" }
+}
 
-$shellExKey = "Registry::HKEY_CLASSES_ROOT\$FILE_EXTENSION\ShellEx\$PREVIEW_IID"
+# .md / .markdown: restore what install.ps1 replaced
+foreach ($ext in '.md', '.markdown') {
+    $shellExKey = "$classes\$ext\ShellEx\$PREVIEW_IID"
+    if ((Get-Default $shellExKey) -ne $MD_CLSID) { continue }
+    $previous = (Get-ItemProperty -Path $backup -Name $ext -ErrorAction SilentlyContinue).$ext
+    if ($previous) {
+        if ($PSCmdlet.ShouldProcess($shellExKey, "Restore $previous")) {
+            Set-ItemProperty -Path $shellExKey -Name '(Default)' -Value $previous
+            Remove-ItemProperty -Path $backup -Name $ext
+            Write-Host "Restored $ext preview handler $previous"
+        }
+    }
+    else {
+        Remove-Key $shellExKey
+    }
+}
+if ((Test-Path $backup) -and -not (Get-Item $backup).Property) { Remove-Key "Registry::$hive\Software\MDZip\WinPrev" }
 
-if (Test-Path $shellExKey) {
-    if ($PSCmdlet.ShouldProcess($shellExKey, 'Remove registry key')) {
-        Remove-Item -Path $shellExKey -Recurse
-        Write-Host "Removed ShellEx entry."
+# Per-user installs may leave empty ShellEx / extension keys behind
+if ($CurrentUser) {
+    foreach ($ext in '.mdz', '.md', '.markdown') {
+        foreach ($key in "$classes\$ext\ShellEx", "$classes\$ext") {
+            if ((Test-Path $key) -and -not (Get-ChildItem $key) -and -not (Get-Item $key).Property) { Remove-Key $key }
+        }
     }
 }
 
-# ---------------------------------------------------------------------------
-# Remove ShellEx key from the active .mdz ProgID association
-# ---------------------------------------------------------------------------
-
-$extKey = "Registry::HKEY_CLASSES_ROOT\$FILE_EXTENSION"
-$progId = (Get-ItemProperty -Path $extKey -Name '(Default)' -ErrorAction SilentlyContinue).'(Default)'
-if ([string]::IsNullOrWhiteSpace($progId)) {
-    $progId = $DEFAULT_PROGID
-}
-
-$progIdShellExKey = "Registry::HKEY_CLASSES_ROOT\$progId\ShellEx\$PREVIEW_IID"
-
-if (Test-Path $progIdShellExKey) {
-    $handler = (Get-ItemProperty -Path $progIdShellExKey -Name '(Default)' -ErrorAction SilentlyContinue).'(Default)'
-    if ($handler -eq $CLSID -and $PSCmdlet.ShouldProcess($progIdShellExKey, 'Remove registry key')) {
-        Remove-Item -Path $progIdShellExKey -Recurse
-        Write-Host "Removed ProgID ShellEx entry."
-    }
-}
-
-# ---------------------------------------------------------------------------
-# Remove shell icon from the active .mdz ProgID association
-# ---------------------------------------------------------------------------
-
-$defaultIconKey = "Registry::HKEY_CLASSES_ROOT\$progId\DefaultIcon"
-
-if (Test-Path $defaultIconKey) {
-    $icon = (Get-ItemProperty -Path $defaultIconKey -Name '(Default)' -ErrorAction SilentlyContinue).'(Default)'
-    if ($icon -like '*mdz.WinPrev*' -and $PSCmdlet.ShouldProcess($defaultIconKey, 'Remove registry key')) {
-        Remove-Item -Path $defaultIconKey -Recurse
-        Write-Host "Removed ProgID DefaultIcon entry."
-    }
-}
-
-# ---------------------------------------------------------------------------
-# Remove CLSID
-# ---------------------------------------------------------------------------
-
-$clsidKey = "Registry::HKEY_CLASSES_ROOT\CLSID\$CLSID"
-
-if (Test-Path $clsidKey) {
-    if ($PSCmdlet.ShouldProcess($clsidKey, 'Remove registry key')) {
-        Remove-Item -Path $clsidKey -Recurse
-        Write-Host "Removed CLSID entry."
-    }
-}
-
-# ---------------------------------------------------------------------------
-# Remove AppID
-# ---------------------------------------------------------------------------
-
-$appIdKey = "Registry::HKEY_CLASSES_ROOT\AppID\$APPID"
-
-if (Test-Path $appIdKey) {
-    if ($PSCmdlet.ShouldProcess($appIdKey, 'Remove registry key')) {
-        Remove-Item -Path $appIdKey -Recurse
-        Write-Host "Removed AppID entry."
-    }
-}
-
-# ---------------------------------------------------------------------------
-# Notify shell of the change
-# ---------------------------------------------------------------------------
+# COM classes and AppID
+Remove-Key "$classes\CLSID\$MDZ_CLSID"
+Remove-Key "$classes\CLSID\$MD_CLSID"
+# Our own AppID (per-user installs use Windows' preview-host AppID, which stays)
+Remove-Key "$classes\AppID\$MDZ_CLSID"
 
 if ($PSCmdlet.ShouldProcess('Shell', 'Notify change')) {
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
-public static class Shell32Uninstall {
+public static class Shell32 {
     [DllImport("shell32.dll")]
     public static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
 }
 '@
-    [Shell32Uninstall]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero)
+    [Shell32]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero)
 }
 
-Write-Host "`nUninstallation complete." -ForegroundColor Green
+Write-Host "`nUninstall complete." -ForegroundColor Green

@@ -182,29 +182,101 @@ public sealed class MdzRendererTests : IDisposable
     }
 
     // -------------------------------------------------------------------------
-    // Project mode
+    // Modes (project, unknown) and front matter
     // -------------------------------------------------------------------------
 
     [Fact]
-    public void Render_ProjectMode_ThrowsProjectModeNotSupportedException()
+    public void Render_ProjectMode_RendersEntryPointWithDocumentList()
     {
         var mdzPath = MakeArchive(
             NewMdzPath(),
-            [("index.md", "# Home"), ("guide/intro.md", "# Intro")],
+            [("index.md", "# Home\n\nHome text."), ("guide/intro.md", "# Intro\n\nIntro text.")],
             new { spec = new { version = "1.1.0" }, title = "Project", mode = "project" });
 
-        Assert.Throws<ProjectModeNotSupportedException>(() => _renderer.Render(mdzPath));
+        var html = _renderer.Render(mdzPath);
+
+        Assert.Contains("Home text.", html);
+        Assert.Contains("Project · 2 documents", html);
+        Assert.Contains("<a href=\"/guide/intro.md\">guide/intro.md</a>", html);
+        // Each document stays separate: the other file's content is not merged in.
+        Assert.DoesNotContain("Intro text.", html);
     }
 
     [Fact]
-    public void Render_ProjectModeCaseInsensitive_ThrowsProjectModeNotSupportedException()
+    public void Render_ProjectModeWithoutEntryPoint_RendersDocumentList()
+    {
+        var mdzPath = MakeArchive(
+            NewMdzPath(),
+            [("a.md", "# A"), ("b.md", "# B")],
+            new { spec = new { version = "1.1.0" }, title = "Project", mode = "project" });
+
+        var (html, path) = _renderer.RenderDocument(mdzPath);
+
+        Assert.Equal(MdzRenderer.DocumentListPath, path);
+        Assert.Contains("href=\"/a.md\"", html);
+        Assert.Contains("href=\"/b.md\"", html);
+    }
+
+    [Fact]
+    public void RenderPage_ProjectMode_RendersOtherDocumentWithList()
+    {
+        var mdzPath = MakeArchive(
+            NewMdzPath(),
+            [("index.md", "# Home"), ("guide/intro.md", "# Intro\n\nIntro text.")],
+            new { spec = new { version = "1.1.0" }, title = "Project", mode = "project" });
+
+        var html = _renderer.RenderPage(mdzPath, "guide/intro.md");
+
+        Assert.NotNull(html);
+        Assert.Contains("Intro text.", html);
+        Assert.Contains("<strong>guide/intro.md</strong>", html);
+        Assert.Null(_renderer.RenderPage(mdzPath, "missing.md"));
+        Assert.Null(_renderer.RenderPage(mdzPath, "manifest.json"));
+    }
+
+    [Fact]
+    public void Render_ModeWithWrongCase_ThrowsUnsupportedModeException()
     {
         var mdzPath = MakeArchive(
             NewMdzPath(),
             [("index.md", "# Home")],
             new { spec = new { version = "1.1.0" }, mode = "PROJECT" });
 
-        Assert.Throws<ProjectModeNotSupportedException>(() => _renderer.Render(mdzPath));
+        // Spec: an unrecognised mode (case-sensitive) must not fall back to document mode.
+        Assert.Throws<UnsupportedModeException>(() => _renderer.Render(mdzPath));
+    }
+
+    [Fact]
+    public void Render_UnknownMode_ThrowsUnsupportedModeException()
+    {
+        var mdzPath = MakeArchive(
+            NewMdzPath(),
+            [("index.md", "# Home")],
+            new { spec = new { version = "1.1.0" }, mode = "slides" });
+
+        Assert.Throws<UnsupportedModeException>(() => _renderer.Render(mdzPath));
+    }
+
+    [Fact]
+    public void Render_FrontMatter_IsNotRendered()
+    {
+        var mdzPath = MakeArchive(NewMdzPath(), [("index.md", "---\ntitle: Secret meta\n---\n# Body")]);
+
+        var html = _renderer.Render(mdzPath);
+
+        Assert.DoesNotContain("Secret meta", html);
+        Assert.Contains("Body</h1>", html);
+    }
+
+    [Fact]
+    public void Render_HasColorSchemeMetaAndDarkPalette()
+    {
+        var mdzPath = MakeArchive(NewMdzPath(), [("index.md", "# Test")]);
+
+        var html = _renderer.Render(mdzPath);
+
+        Assert.Contains("<meta name=\"color-scheme\" content=\"light dark\">", html);
+        Assert.Contains("@media (prefers-color-scheme: dark)", html);
     }
 
     [Fact]

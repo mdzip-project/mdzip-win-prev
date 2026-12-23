@@ -1,36 +1,58 @@
 <#
 .SYNOPSIS
-    Registers the MDZip Windows file explorer preview handler for .mdz files.
+    Registers the MDZip File Explorer preview handlers: .mdz, and optionally .md / .markdown.
 
 .DESCRIPTION
-    Installs the mdz.WinPrev COM preview handler by writing the required registry
-    entries for the Windows Shell preview handler infrastructure.
+    Writes the registry entries the Windows Shell needs to load mdz.WinPrev as a
+    preview handler (InprocServer32 in a prevhost.exe surrogate):
 
-    Registration is per-machine (HKLM) by default.  Run as Administrator.
+      .mdz                CLSID {CA7A244F-7A83-4B5E-9D7A-9F13EF5E8B3A}  (MdzPreviewHandler)
+      .md, .markdown      CLSID {5B4B0C7E-2B53-4E43-9C3E-3F7C1A6D2E91}  (MarkdownPreviewHandler)
+
+    Machine-wide, both classes share their own AppID ({CA7A244F-...}), so they run
+    in a prevhost.exe of their own and share one .NET runtime and one WebView2
+    browser process.
+
+    COM ignores an AppID registered in HKCU when it starts a surrogate, so a
+    -CurrentUser install uses Windows' own preview-host AppID
+    {6d2b5079-2f0b-48dd-ab7f-97cec514d30b}, as per-user PowerToys does. That
+    prevhost.exe is shared with other per-user preview handlers, and a process can
+    load only one .NET runtime: fine for development, not for shipping.
+
+    -CurrentUser registers for the current user only (HKCU, no Administrator),
+    which overrides a machine-wide registration (such as MDZip Studio's) for that
+    user until uninstall.ps1 -CurrentUser removes it. Use it for development.
+    Without it, registration is machine-wide (HKLM) and needs Administrator.
+
+    Before taking over .md / .markdown, the current preview handler for each is
+    saved (HKCU or HKLM\Software\MDZip\WinPrev\PreviousPreviewHandlers) so that
+    uninstall.ps1 can put it back.
 
 .PARAMETER DllPath
-    Absolute path to mdz.WinPrev.comhost.dll produced by the build.
-    Defaults to the DLL found in the same directory as this script.
+    Path to mdz.WinPrev.comhost.dll. Defaults to the one next to this script.
 
 .PARAMETER IconPath
-    Optional path to an .ico, .exe, or .dll file to use as the .mdz shell icon.
-    Icon resource indexes are supported, for example: "C:\tools\mdzip.ico,0".
-    When omitted, the installer uses ..\mdzip-mark\ico\mdzip-mark-square.ico
-    if present, otherwise it falls back to the COM host DLL.
+    Optional .ico/.exe/.dll icon for .mdz files ("file,index" allowed). Defaults to
+    ..\..\mdzip-mark\ico\mdzip-mark-square.ico when present, else the DLL.
+
+.PARAMETER Markdown
+    Also register the handler for .md and .markdown.
+
+.PARAMETER CurrentUser
+    Register in HKCU for this user only.
 
 .EXAMPLE
-    .\install.ps1
+    .\install.ps1 -DllPath "C:\tools\mdz.WinPrev.comhost.dll" -Markdown
 
 .EXAMPLE
-    .\install.ps1 -DllPath "C:\tools\mdz.WinPrev.comhost.dll"
-
-.EXAMPLE
-    .\install.ps1 -DllPath "C:\tools\mdz.WinPrev.comhost.dll" -IconPath "C:\tools\mdzip.ico"
+    .\install.ps1 -DllPath ".\publish\mdz.WinPrev.comhost.dll" -Markdown -CurrentUser
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [string] $DllPath,
-    [string] $IconPath
+    [string] $IconPath,
+    [switch] $Markdown,
+    [switch] $CurrentUser
 )
 
 Set-StrictMode -Version Latest
@@ -40,155 +62,147 @@ $ErrorActionPreference = 'Stop'
 # Constants
 # ---------------------------------------------------------------------------
 
-$CLSID          = '{CA7A244F-7A83-4B5E-9D7A-9F13EF5E8B3A}'
-$APPID          = $CLSID
+$MDZ_CLSID      = '{CA7A244F-7A83-4B5E-9D7A-9F13EF5E8B3A}'
+$MD_CLSID       = '{5B4B0C7E-2B53-4E43-9C3E-3F7C1A6D2E91}'
+$APPID          = if ($CurrentUser) { '{6d2b5079-2f0b-48dd-ab7f-97cec514d30b}' } else { $MDZ_CLSID }
 $PREVIEW_IID    = '{8895b1c6-b41f-4c1c-a562-0d564250836f}'
-$HANDLER_NAME   = 'MDZip Preview Handler'
-$FILE_EXTENSION = '.mdz'
+$MDZ_NAME       = 'MDZip Preview Handler'
+$MD_NAME        = 'MDZip Markdown Preview Handler'
 $DEFAULT_PROGID = 'MDZip.Document'
+$MD_EXTENSIONS  = @('.md', '.markdown')
+
+$hive    = if ($CurrentUser) { 'HKEY_CURRENT_USER' } else { 'HKEY_LOCAL_MACHINE' }
+$classes = "Registry::$hive\Software\Classes"
+$backup  = "Registry::$hive\Software\MDZip\WinPrev\PreviousPreviewHandlers"
 
 # ---------------------------------------------------------------------------
-# Locate DLL
+# Locate DLL and icon
 # ---------------------------------------------------------------------------
 
 if (-not $DllPath) {
     $DllPath = Join-Path $PSScriptRoot 'mdz.WinPrev.comhost.dll'
 }
-
 if (-not (Test-Path $DllPath)) {
-    Write-Error "DLL not found: $DllPath`nBuild the project first: dotnet build src/mdz.WinPrev/mdz.WinPrev.csproj -c Release"
+    Write-Error "DLL not found: $DllPath`nPublish first: dotnet publish src/mdz.WinPrev/mdz.WinPrev.csproj -c Release -f net10.0-windows -r win-x64 --self-contained false -o publish"
 }
-
 $DllPath = (Resolve-Path $DllPath).Path
 Write-Host "DLL path: $DllPath"
 
 if (-not $IconPath) {
     $siblingIconPath = Join-Path $PSScriptRoot '..\..\mdzip-mark\ico\mdzip-mark-square.ico'
-    if (Test-Path $siblingIconPath) {
-        $IconPath = (Resolve-Path $siblingIconPath).Path
-    }
-    else {
-        $IconPath = "$DllPath,0"
-    }
+    $IconPath = if (Test-Path $siblingIconPath) { (Resolve-Path $siblingIconPath).Path } else { "$DllPath,0" }
 }
 elseif ($IconPath -notmatch ',\s*-?\d+\s*$') {
-    if (-not (Test-Path $IconPath)) {
-        Write-Error "Icon not found: $IconPath"
-    }
-
+    if (-not (Test-Path $IconPath)) { Write-Error "Icon not found: $IconPath" }
     $IconPath = (Resolve-Path $IconPath).Path
 }
 else {
     $iconFilePath = $IconPath -replace ',\s*-?\d+\s*$', ''
-    if (-not (Test-Path $iconFilePath)) {
-        Write-Error "Icon not found: $iconFilePath"
-    }
-
-    $resolvedIconFilePath = (Resolve-Path $iconFilePath).Path
+    if (-not (Test-Path $iconFilePath)) { Write-Error "Icon not found: $iconFilePath" }
     $iconIndex = [regex]::Match($IconPath, ',\s*(-?\d+)\s*$').Groups[1].Value
-    $IconPath = "$resolvedIconFilePath,$iconIndex"
+    $IconPath = "$((Resolve-Path $iconFilePath).Path),$iconIndex"
 }
-
 Write-Host "Icon path: $IconPath"
 
-# ---------------------------------------------------------------------------
-# Administrator check
-# ---------------------------------------------------------------------------
+if (-not $CurrentUser) {
+    $principal = [Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()
+    if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        Write-Error 'Machine-wide registration must be run as Administrator (or pass -CurrentUser).'
+    }
+}
 
-$principal = [Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()
-if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    Write-Error 'This script must be run as Administrator.'
+function Set-Default([string] $Key, [string] $Value) {
+    if (-not (Test-Path $Key)) { New-Item -Path $Key -Force | Out-Null }
+    Set-ItemProperty -Path $Key -Name '(Default)' -Value $Value
+}
+
+function Register-Class([string] $Clsid, [string] $Name) {
+    $clsidKey = "$classes\CLSID\$Clsid"
+    if ($PSCmdlet.ShouldProcess($clsidKey, 'Register COM class')) {
+        Set-Default $clsidKey $Name
+        Set-ItemProperty -Path $clsidKey -Name 'AppID' -Value $APPID
+        New-ItemProperty -Path $clsidKey -Name 'DisableLowILProcessIsolation' -Value 1 -PropertyType DWord -Force | Out-Null
+        Set-Default "$clsidKey\InprocServer32" $DllPath
+        Set-ItemProperty -Path "$clsidKey\InprocServer32" -Name 'ThreadingModel' -Value 'Apartment'
+    }
 }
 
 # ---------------------------------------------------------------------------
-# Register CLSID
+# COM classes and the shared prevhost.exe surrogate
 # ---------------------------------------------------------------------------
 
-Write-Host "Registering CLSID $CLSID..."
+Write-Host "Registering $MDZ_CLSID ($MDZ_NAME)..."
+Register-Class $MDZ_CLSID $MDZ_NAME
 
-if ($PSCmdlet.ShouldProcess("HKCR:\CLSID\$CLSID", 'Create registry key')) {
-    $clsidKey = "Registry::HKEY_CLASSES_ROOT\CLSID\$CLSID"
-
-    New-Item -Path $clsidKey -Force | Out-Null
-    Set-ItemProperty -Path $clsidKey -Name '(Default)' -Value $HANDLER_NAME
-    Set-ItemProperty -Path $clsidKey -Name 'AppID' -Value $APPID
-    New-ItemProperty -Path $clsidKey -Name 'DisableLowILProcessIsolation' -Value 1 -PropertyType DWord -Force | Out-Null
-
-    $inprocKey = "$clsidKey\InprocServer32"
-    New-Item -Path $inprocKey -Force | Out-Null
-    Set-ItemProperty -Path $inprocKey -Name '(Default)'       -Value $DllPath
-    Set-ItemProperty -Path $inprocKey -Name 'ThreadingModel'  -Value 'Apartment'
+if (-not $CurrentUser -and $PSCmdlet.ShouldProcess("$classes\AppID\$APPID", 'Register AppID')) {
+    Set-Default "$classes\AppID\$APPID" $MDZ_NAME
+    Set-ItemProperty -Path "$classes\AppID\$APPID" -Name 'DllSurrogate' -Value 'Prevhost.exe'
 }
 
 # ---------------------------------------------------------------------------
-# Register AppID for a dedicated preview-host surrogate
+# .mdz
 # ---------------------------------------------------------------------------
 
-Write-Host "Registering AppID $APPID..."
-
-if ($PSCmdlet.ShouldProcess("HKCR:\AppID\$APPID", 'Create registry key')) {
-    $appIdKey = "Registry::HKEY_CLASSES_ROOT\AppID\$APPID"
-
-    New-Item -Path $appIdKey -Force | Out-Null
-    Set-ItemProperty -Path $appIdKey -Name '(Default)' -Value $HANDLER_NAME
-    Set-ItemProperty -Path $appIdKey -Name 'DllSurrogate' -Value 'Prevhost.exe'
-}
-
-# ---------------------------------------------------------------------------
-# Register .mdz file association
-# ---------------------------------------------------------------------------
-
-Write-Host "Registering $FILE_EXTENSION file association..."
-
-if ($PSCmdlet.ShouldProcess("HKCR:\$FILE_EXTENSION", 'Create registry key')) {
-    $extKey = "Registry::HKEY_CLASSES_ROOT\$FILE_EXTENSION"
-
-    if (-not (Test-Path $extKey)) {
+Write-Host 'Registering .mdz...'
+if ($PSCmdlet.ShouldProcess("$classes\.mdz", 'Register preview handler')) {
+    $extKey = "$classes\.mdz"
+    # Per-user: only the ShellEx entry, so the user's .mdz association is untouched.
+    if (-not $CurrentUser -and -not (Test-Path $extKey)) {
         New-Item -Path $extKey -Force | Out-Null
-        Set-ItemProperty -Path $extKey -Name '(Default)'          -Value $DEFAULT_PROGID
-        Set-ItemProperty -Path $extKey -Name 'Content Type'       -Value 'application/vnd.mdzip'
-        Set-ItemProperty -Path $extKey -Name 'PerceivedType'      -Value 'document'
+        Set-ItemProperty -Path $extKey -Name '(Default)'     -Value $DEFAULT_PROGID
+        Set-ItemProperty -Path $extKey -Name 'Content Type'  -Value 'application/vnd.mdzip'
+        Set-ItemProperty -Path $extKey -Name 'PerceivedType' -Value 'document'
     }
+    Set-Default "$extKey\ShellEx\$PREVIEW_IID" $MDZ_CLSID
 
-    $shellExKey = "$extKey\ShellEx\$PREVIEW_IID"
-    New-Item -Path $shellExKey -Force | Out-Null
-    Set-ItemProperty -Path $shellExKey -Name '(Default)' -Value $CLSID
-
-    $progId = (Get-ItemProperty -Path $extKey -Name '(Default)' -ErrorAction SilentlyContinue).'(Default)'
-    if ([string]::IsNullOrWhiteSpace($progId)) {
-        $progId = $DEFAULT_PROGID
+    # Machine-wide installs also own the .mdz ProgID's icon and preview entry.
+    if (-not $CurrentUser) {
+        $progId = (Get-ItemProperty -Path $extKey -Name '(Default)' -ErrorAction SilentlyContinue).'(Default)'
+        if ([string]::IsNullOrWhiteSpace($progId)) { $progId = $DEFAULT_PROGID }
+        $progIdKey = "$classes\$progId"
+        if (-not (Test-Path $progIdKey)) { Set-Default $progIdKey 'MDZip Document' }
+        Set-Default "$progIdKey\DefaultIcon" $IconPath
+        Set-Default "$progIdKey\ShellEx\$PREVIEW_IID" $MDZ_CLSID
     }
-
-    $progIdKey = "Registry::HKEY_CLASSES_ROOT\$progId"
-    if (-not (Test-Path $progIdKey)) {
-        New-Item -Path $progIdKey -Force | Out-Null
-        Set-ItemProperty -Path $progIdKey -Name '(Default)' -Value 'MDZip Document'
-    }
-
-    $defaultIconKey = "$progIdKey\DefaultIcon"
-    New-Item -Path $defaultIconKey -Force | Out-Null
-    Set-ItemProperty -Path $defaultIconKey -Name '(Default)' -Value $IconPath
-
-    $progIdShellExKey = "$progIdKey\ShellEx\$PREVIEW_IID"
-    New-Item -Path $progIdShellExKey -Force | Out-Null
-    Set-ItemProperty -Path $progIdShellExKey -Name '(Default)' -Value $CLSID
 }
 
 # ---------------------------------------------------------------------------
-# Add to the preview-handler list (optional, for discoverability)
+# .md / .markdown: a CLSID of their own, on the extension (not .mdz's ProgID)
 # ---------------------------------------------------------------------------
 
-$listKey = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\PreviewHandlers'
+if ($Markdown) {
+    Write-Host "Registering $MD_CLSID ($MD_NAME)..."
+    Register-Class $MD_CLSID $MD_NAME
 
-if ($PSCmdlet.ShouldProcess($listKey, "Add $CLSID")) {
-    if (-not (Test-Path $listKey)) {
-        New-Item -Path $listKey -Force | Out-Null
+    foreach ($ext in $MD_EXTENSIONS) {
+        $shellExKey = "$classes\$ext\ShellEx\$PREVIEW_IID"
+        if ($PSCmdlet.ShouldProcess($shellExKey, 'Register preview handler')) {
+            $previous = if (Test-Path $shellExKey) { (Get-ItemProperty -Path $shellExKey).'(default)' } else { $null }
+            if ($previous -and $previous -ne $MD_CLSID) {
+                if (-not (Test-Path $backup)) { New-Item -Path $backup -Force | Out-Null }
+                Set-ItemProperty -Path $backup -Name $ext -Value $previous
+                Write-Host "  $ext previously used $previous (saved for uninstall)"
+            }
+            Set-Default $shellExKey $MD_CLSID
+        }
     }
-    Set-ItemProperty -Path $listKey -Name $CLSID -Value $HANDLER_NAME
 }
 
 # ---------------------------------------------------------------------------
-# Notify shell of the change
+# Preview-handler list (machine-wide only; it is an HKLM list)
+# ---------------------------------------------------------------------------
+
+if (-not $CurrentUser) {
+    $listKey = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\PreviewHandlers'
+    if ($PSCmdlet.ShouldProcess($listKey, 'Add handlers')) {
+        if (-not (Test-Path $listKey)) { New-Item -Path $listKey -Force | Out-Null }
+        Set-ItemProperty -Path $listKey -Name $MDZ_CLSID -Value $MDZ_NAME
+        if ($Markdown) { Set-ItemProperty -Path $listKey -Name $MD_CLSID -Value $MD_NAME }
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Notify the shell
 # ---------------------------------------------------------------------------
 
 if ($PSCmdlet.ShouldProcess('Shell', 'Notify change')) {
@@ -203,4 +217,4 @@ public static class Shell32 {
     [Shell32]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero)
 }
 
-Write-Host "`nInstallation complete.  You may need to restart Windows Explorer for changes to take effect." -ForegroundColor Green
+Write-Host "`nInstallation complete. Close and reopen File Explorer windows (or end prevhost.exe) to load the new handler." -ForegroundColor Green

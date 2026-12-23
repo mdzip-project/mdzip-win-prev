@@ -1,162 +1,171 @@
 using System.IO.Compression;
 using System.Text;
-using Markdig;
 using MDZip.Core;
 using MDZip.Core.Models;
 
 namespace MDZip.WinPrev;
 
 /// <summary>
-/// Renders the entry-point Markdown from an .mdz archive to a complete HTML document.
-/// Only document mode is supported; project mode archives are rejected with a clear message.
+/// Renders Markdown from an .mdz archive to complete HTML documents.
 /// </summary>
+/// <remarks>
+/// <para><b>Document mode</b> (the default): the entry point is the page.</para>
+/// <para><b>Project mode</b>: each Markdown file is a document of its own (MDZip
+/// spec 5.7.3); the preview opens the entry point and puts a list of the
+/// archive's documents above it, linking to each. Files are never merged. An
+/// archive with no entry point opens on the list alone.</para>
+/// <para>Any other <c>mode</c> value, including wrong casing such as
+/// <c>"PROJECT"</c>, is refused with <see cref="UnsupportedModeException"/>:
+/// the spec forbids falling back to document mode silently.</para>
+/// </remarks>
 internal sealed class MdzRenderer
 {
-    private static readonly MarkdownPipeline Pipeline = new MarkdownPipelineBuilder()
-        .UseAdvancedExtensions()
-        .Build();
+    /// <summary>Entry points larger than this (inflated) are not previewed.</summary>
+    internal const long MaxEntryPointBytes = 16L * 1024 * 1024;
+
+    /// <summary>The page shown for a project with no entry point.</summary>
+    internal const string DocumentListPath = "~documents.html";
 
     /// <summary>
-    /// Renders the entry-point of the specified .mdz file to a self-contained HTML string.
-    /// Images and other assets are referenced from <paramref name="assetBaseDir"/>.
+    /// Renders the archive's opening page to a self-contained HTML string.
     /// </summary>
     /// <param name="mdzFilePath">Absolute path to the .mdz file.</param>
     /// <param name="assetBaseDir">
-    /// Directory where archive assets have been extracted, used as the base for
-    /// asset URLs in the rendered HTML.  When <see langword="null"/> assets are not
-    /// rewritten.
+    /// Optional directory emitted as a <c>file:///</c> <c>&lt;base&gt;</c>. The preview
+    /// handler no longer uses it: it serves assets from the archive in memory, with
+    /// the page's URL placing relative links (see <see cref="Preview.PreviewContent"/>).
     /// </param>
-    /// <returns>A complete HTML document string ready for display.</returns>
-    /// <exception cref="ProjectModeNotSupportedException">
-    /// Thrown when the archive manifest declares <c>"mode": "project"</c>.
-    /// </exception>
+    /// <exception cref="UnsupportedModeException">The manifest's mode is not one the spec defines.</exception>
     public string Render(string mdzFilePath, string? assetBaseDir = null)
     {
+        var baseHref = assetBaseDir is not null
+            ? $"file:///{assetBaseDir.Replace('\\', '/').TrimEnd('/')}/"
+            : null;
+        return RenderDocument(mdzFilePath, baseHref).Html;
+    }
+
+    /// <summary>
+    /// Renders the opening page and returns its path inside the archive with the
+    /// HTML, so the page can be served at a URL under which its relative links
+    /// resolve as they do in the archive.
+    /// </summary>
+    public (string Html, string DocumentPath) RenderDocument(string mdzFilePath, string? baseHref = null)
+    {
         var manifest = MdzArchive.ReadManifest(mdzFilePath);
-
-        if (IsProjectMode(manifest))
-        {
-            throw new ProjectModeNotSupportedException(
-                "This .mdz archive uses project mode, which is not supported by the preview handler. " +
-                "Only document mode archives can be previewed.");
-        }
-
-        var entryPoint = MdzArchive.ResolveEntryPoint(mdzFilePath)
-            ?? throw new InvalidOperationException(
-                "No unambiguous entry point found in the .mdz archive. " +
-                "The archive must contain an 'index.md', a single root-level Markdown file, " +
-                "or a manifest.json with an 'entryPoint' field.");
-
-        var markdown = ReadEntryPoint(mdzFilePath, entryPoint);
-        var bodyHtml = Markdown.ToHtml(markdown, Pipeline);
+        var project = IsProject(manifest);
+        var entryPoint = MdzArchive.ResolveEntryPoint(mdzFilePath);
         var title = manifest?.Title ?? Path.GetFileNameWithoutExtension(mdzFilePath);
 
-        return BuildHtmlDocument(title, bodyHtml, assetBaseDir);
+        using var zip = ZipFile.OpenRead(mdzFilePath);
+
+        if (entryPoint is null)
+        {
+            if (!project)
+            {
+                throw new InvalidOperationException(
+                    "No unambiguous entry point found in the .mdz archive. " +
+                    "The archive must contain an 'index.md', a single root-level Markdown file, " +
+                    "or a manifest.json with an 'entryPoint' field.");
+            }
+            var list = DocumentList(MarkdownEntries(zip), current: null, open: true);
+            return (HtmlDocument.Build(title, list, baseHref), DocumentListPath);
+        }
+
+        var entry = FindEntry(zip, entryPoint)
+            ?? throw new InvalidOperationException($"Entry point '{entryPoint}' not found inside the .mdz archive.");
+        var body = HtmlDocument.MarkdownToHtml(ReadText(entry));
+        if (project)
+            body = DocumentList(MarkdownEntries(zip), entry.FullName, open: false) + body;
+
+        return (HtmlDocument.Build(title, body, baseHref), entry.FullName);
     }
+
+    /// <summary>
+    /// Renders another Markdown file in the archive as a page of its own (a link
+    /// the user followed), or null if there is no such file.
+    /// </summary>
+    public string? RenderPage(string mdzFilePath, string entryPath)
+    {
+        if (!IsMarkdown(entryPath))
+            return null;
+
+        var manifest = MdzArchive.ReadManifest(mdzFilePath);
+        var project = IsProject(manifest);
+        using var zip = ZipFile.OpenRead(mdzFilePath);
+        if (project && entryPath == DocumentListPath)
+            return null;
+        var entry = FindEntry(zip, entryPath);
+        if (entry is null)
+            return null;
+
+        var body = HtmlDocument.MarkdownToHtml(ReadText(entry));
+        if (project)
+            body = DocumentList(MarkdownEntries(zip), entry.FullName, open: false) + body;
+        var title = (manifest?.Title is { } t ? t + " · " : string.Empty) + Path.GetFileNameWithoutExtension(entry.Name);
+        return HtmlDocument.Build(title, body);
+    }
+
+    public static bool IsMarkdown(string path) =>
+        path.EndsWith(".md", StringComparison.OrdinalIgnoreCase) ||
+        path.EndsWith(".markdown", StringComparison.OrdinalIgnoreCase);
 
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
 
-    private static bool IsProjectMode(Manifest? manifest)
+    /// <summary>True for project mode, false for document mode; throws for anything else.</summary>
+    private static bool IsProject(Manifest? manifest)
     {
-        return string.Equals(manifest?.Mode, "project", StringComparison.OrdinalIgnoreCase);
+        return manifest?.Mode switch
+        {
+            null or "document" => false,
+            "project" => true,
+            var other => throw new UnsupportedModeException(
+                $"This archive's manifest declares mode \"{other}\", which isn't a mode MDZip defines " +
+                "(\"document\" or \"project\", in lower case), so it can't be previewed."),
+        };
     }
 
-    private static string ReadEntryPoint(string mdzFilePath, string entryPoint)
+    private static ZipArchiveEntry? FindEntry(ZipArchive zip, string path) =>
+        zip.GetEntry(path)
+        ?? zip.Entries.FirstOrDefault(e => string.Equals(e.FullName, path, StringComparison.OrdinalIgnoreCase));
+
+    private static List<string> MarkdownEntries(ZipArchive zip) =>
+        zip.Entries
+            .Select(e => e.FullName)
+            .Where(n => !n.EndsWith('/') && IsMarkdown(n))
+            .OrderBy(n => n.Count(c => c == '/'))
+            .ThenBy(n => n, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    /// <summary>
+    /// The project's documents as a collapsible list (no script needed). Links are
+    /// root-relative: the archive root is the preview origin's root.
+    /// </summary>
+    private static string DocumentList(List<string> documents, string? current, bool open)
     {
-        using var zip = ZipFile.OpenRead(mdzFilePath);
-        var entry = zip.GetEntry(entryPoint)
-            ?? zip.Entries.FirstOrDefault(e =>
-                string.Equals(e.FullName, entryPoint, StringComparison.OrdinalIgnoreCase))
-            ?? throw new InvalidOperationException(
-                $"Entry point '{entryPoint}' not found inside the .mdz archive.");
-
-        using var stream = entry.Open();
-        using var reader = new StreamReader(stream, Encoding.UTF8);
-        return reader.ReadToEnd();
-    }
-
-    private static string BuildHtmlDocument(string title, string bodyHtml, string? assetBaseDir)
-    {
-        var baseTag = assetBaseDir is not null
-            ? $"<base href=\"file:///{assetBaseDir.Replace('\\', '/').TrimEnd('/')}/\">"
-            : string.Empty;
-
         var sb = new StringBuilder();
-        sb.AppendLine("<!DOCTYPE html>");
-        sb.AppendLine("<html lang=\"en\">");
-        sb.AppendLine("<head>");
-        sb.AppendLine("  <meta charset=\"utf-8\">");
-        // The WebBrowser control renders in IE7 mode unless told otherwise, and
-        // IE7 mode can't show SVG images (or much modern CSS).
-        sb.AppendLine("  <meta http-equiv=\"X-UA-Compatible\" content=\"IE=edge\">");
-        sb.AppendLine("  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">");
-        if (!string.IsNullOrEmpty(baseTag))
-            sb.AppendLine($"  {baseTag}");
-        sb.AppendLine($"  <title>{HtmlEncode(title)}</title>");
-        sb.AppendLine("  <style>");
-        sb.AppendLine(StyleSheet);
-        sb.AppendLine("  </style>");
-        sb.AppendLine("</head>");
-        sb.AppendLine("<body>");
-        sb.AppendLine(bodyHtml);
-        sb.AppendLine("</body>");
-        sb.AppendLine("</html>");
+        sb.Append(open ? "<details class=\"mdz-documents\" open>" : "<details class=\"mdz-documents\">");
+        sb.Append($"<summary>Project · {documents.Count} document{(documents.Count == 1 ? "" : "s")}</summary><ul>");
+        foreach (var doc in documents)
+        {
+            var href = "/" + string.Join('/', doc.Split('/').Select(Uri.EscapeDataString));
+            var label = HtmlDocument.Encode(doc);
+            sb.Append(doc == current
+                ? $"<li><strong>{label}</strong></li>"
+                : $"<li><a href=\"{HtmlDocument.Encode(href)}\">{label}</a></li>");
+        }
+        sb.Append("</ul></details>\n");
         return sb.ToString();
     }
 
-    private const string StyleSheet =
-        ":root {\n" +
-        "  --bg: #ffffff;\n" +
-        "  --fg: #1a1a1a;\n" +
-        "  --link: #0066cc;\n" +
-        "  --code-bg: #f4f4f4;\n" +
-        "  --border: #d1d5db;\n" +
-        "  --heading-fg: #111827;\n" +
-        "}\n" +
-        "@media (prefers-color-scheme: dark) {\n" +
-        "  :root {\n" +
-        "    --bg: #1e1e1e;\n" +
-        "    --fg: #d4d4d4;\n" +
-        "    --link: #4db8ff;\n" +
-        "    --code-bg: #2d2d2d;\n" +
-        "    --border: #3e3e3e;\n" +
-        "    --heading-fg: #e0e0e0;\n" +
-        "  }\n" +
-        "}\n" +
-        "* { box-sizing: border-box; }\n" +
-        "body {\n" +
-        "  font-family: -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;\n" +
-        "  font-size: 15px; line-height: 1.65;\n" +
-        "  color: var(--fg); background: var(--bg);\n" +
-        "  margin: 0; padding: 16px 24px; max-width: 900px;\n" +
-        "}\n" +
-        "h1, h2, h3, h4, h5, h6 { color: var(--heading-fg); margin-top: 1.5em; margin-bottom: 0.5em; line-height: 1.3; }\n" +
-        "h1 { font-size: 1.9em; border-bottom: 1px solid var(--border); padding-bottom: 0.25em; }\n" +
-        "h2 { font-size: 1.5em; border-bottom: 1px solid var(--border); padding-bottom: 0.2em; }\n" +
-        "a { color: var(--link); text-decoration: none; }\n" +
-        "a:hover { text-decoration: underline; }\n" +
-        "p { margin: 0.75em 0; }\n" +
-        "img { max-width: 100%; height: auto; }\n" +
-        "pre, code { font-family: \"Cascadia Code\", \"Fira Mono\", Consolas, monospace; font-size: 0.9em; background: var(--code-bg); }\n" +
-        "pre { padding: 12px 16px; border-radius: 6px; overflow-x: auto; border: 1px solid var(--border); }\n" +
-        "code { padding: 1px 4px; border-radius: 3px; }\n" +
-        "pre code { padding: 0; background: transparent; }\n" +
-        "blockquote { margin: 1em 0; padding: 0.5em 1em; border-left: 4px solid var(--border); color: #6b7280; }\n" +
-        "table { border-collapse: collapse; width: 100%; margin: 1em 0; }\n" +
-        "th, td { border: 1px solid var(--border); padding: 8px 12px; text-align: left; }\n" +
-        "th { background: var(--code-bg); font-weight: 600; }\n" +
-        "ul, ol { padding-left: 2em; margin: 0.75em 0; }\n" +
-        "li { margin: 0.25em 0; }\n" +
-        "hr { border: none; border-top: 1px solid var(--border); margin: 2em 0; }";
-
-    private static string HtmlEncode(string text)
+    private static string ReadText(ZipArchiveEntry entry)
     {
-        return text
-            .Replace("&", "&amp;")
-            .Replace("<", "&lt;")
-            .Replace(">", "&gt;")
-            .Replace("\"", "&quot;");
+        using var stream = entry.Open();
+        var bytes = Preview.ZipAssetSource.ReadCapped(stream, MaxEntryPointBytes)
+            ?? throw new InvalidOperationException(
+                $"'{entry.FullName}' is larger than {MaxEntryPointBytes / (1024 * 1024)} MB, too large to preview.");
+        using var reader = new StreamReader(new MemoryStream(bytes), Encoding.UTF8);
+        return reader.ReadToEnd();
     }
 }
