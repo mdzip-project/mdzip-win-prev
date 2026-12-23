@@ -55,13 +55,11 @@ function Remove-Key([string] $Key) {
     }
 }
 
-# Preview-handler list (HKLM only)
-if (-not $CurrentUser) {
-    $listKey = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\PreviewHandlers'
-    foreach ($clsid in $MDZ_CLSID, $MD_CLSID) {
-        if ((Get-ItemProperty -Path $listKey -Name $clsid -ErrorAction SilentlyContinue) -and $PSCmdlet.ShouldProcess($listKey, "Remove $clsid")) {
-            Remove-ItemProperty -Path $listKey -Name $clsid
-        }
+# Preview-handler list (HKLM, or HKCU for -CurrentUser)
+$listKey = "Registry::$hive\SOFTWARE\Microsoft\Windows\CurrentVersion\PreviewHandlers"
+foreach ($clsid in $MDZ_CLSID, $MD_CLSID) {
+    if ((Get-ItemProperty -Path $listKey -Name $clsid -ErrorAction SilentlyContinue) -and $PSCmdlet.ShouldProcess($listKey, "Remove $clsid")) {
+        Remove-ItemProperty -Path $listKey -Name $clsid
     }
 }
 

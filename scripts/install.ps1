@@ -189,16 +189,15 @@ if ($Markdown) {
 }
 
 # ---------------------------------------------------------------------------
-# Preview-handler list (machine-wide only; it is an HKLM list)
+# Preview-handler list. Explorer only uses handlers named here; a per-user
+# install needs the HKCU list (as per-user PowerToys does).
 # ---------------------------------------------------------------------------
 
-if (-not $CurrentUser) {
-    $listKey = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\PreviewHandlers'
-    if ($PSCmdlet.ShouldProcess($listKey, 'Add handlers')) {
-        if (-not (Test-Path $listKey)) { New-Item -Path $listKey -Force | Out-Null }
-        Set-ItemProperty -Path $listKey -Name $MDZ_CLSID -Value $MDZ_NAME
-        if ($Markdown) { Set-ItemProperty -Path $listKey -Name $MD_CLSID -Value $MD_NAME }
-    }
+$listKey = "Registry::$hive\SOFTWARE\Microsoft\Windows\CurrentVersion\PreviewHandlers"
+if ($PSCmdlet.ShouldProcess($listKey, 'Add handlers')) {
+    if (-not (Test-Path $listKey)) { New-Item -Path $listKey -Force | Out-Null }
+    Set-ItemProperty -Path $listKey -Name $MDZ_CLSID -Value $MDZ_NAME
+    if ($Markdown) { Set-ItemProperty -Path $listKey -Name $MD_CLSID -Value $MD_NAME }
 }
 
 # ---------------------------------------------------------------------------
