@@ -22,7 +22,6 @@ $ErrorActionPreference = 'Stop'
 
 $MDZ_CLSID      = '{CA7A244F-7A83-4B5E-9D7A-9F13EF5E8B3A}'
 $MD_CLSID       = '{5B4B0C7E-2B53-4E43-9C3E-3F7C1A6D2E91}'
-$APPID          = $MDZ_CLSID
 $PREVIEW_IID    = '{8895b1c6-b41f-4c1c-a562-0d564250836f}'
 $DEFAULT_PROGID = 'MDZip.Document'
 
@@ -103,8 +102,9 @@ if ($CurrentUser) {
 # COM classes and AppID
 Remove-Key "$classes\CLSID\$MDZ_CLSID"
 Remove-Key "$classes\CLSID\$MD_CLSID"
-# Our own AppID (per-user installs use Windows' preview-host AppID, which stays)
+# Our own AppIDs, one per class (per-user installs use Windows' preview-host AppID, which stays)
 Remove-Key "$classes\AppID\$MDZ_CLSID"
+Remove-Key "$classes\AppID\$MD_CLSID"
 
 if ($PSCmdlet.ShouldProcess('Shell', 'Notify change')) {
     Add-Type -TypeDefinition @'

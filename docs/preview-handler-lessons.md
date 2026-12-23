@@ -107,6 +107,23 @@ separate follow-up change.
   preview-host AppID `{6d2b5079-2f0b-48dd-ab7f-97cec514d30b}`, as PowerToys does,
   and that prevhost is shared with other handlers; a process can load only one
   .NET runtime. Machine-wide registration with our own AppID avoids both.
+  In Explorer on Windows 11 (build 26300) even that per-user route never
+  activated our handlers ("This file can't be previewed"); only machine-wide
+  registration worked.
+- One AppID per CLSID. `prevhost.exe {AppID}` serves only the class its AppID
+  names: with `.md`'s class on `.mdz`'s AppID, activating `.md` hung until
+  Explorer gave up ("This file can't be previewed"). Each class now has an
+  AppID equal to its CLSID, so `.mdz` and `.md` previews run in separate
+  prevhost processes (two .NET runtimes, two WebView2 browser processes).
+- Explorer only uses handlers named in the `PreviewHandlers` approved list
+  (HKLM, or HKCU for a per-user install).
+- With PowerToys' Markdown preview turned on, Explorer kept sending `.md` and
+  `.markdown` to it even when `.md\ShellEx` (and `AssocQueryString`) named our
+  handler, in fresh Explorer processes. Turn PowerToys' Markdown preview off to
+  test ours; Studio's installer should expect PowerToys users to keep theirs.
+- Explorer's shared preview host ("Microsoft Preview Creator",
+  `prevhost.exe {914FEED8-...}`) and each Explorer process remember the handler
+  they found for a file type; restart them after changing registrations.
 - A prevhost.exe that already loaded a CLSID keeps serving that DLL until it
   exits, even after the registration points elsewhere: end it (or close the
   Explorer windows) after re-registering.

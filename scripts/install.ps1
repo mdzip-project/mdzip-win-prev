@@ -9,9 +9,10 @@
       .mdz                CLSID {CA7A244F-7A83-4B5E-9D7A-9F13EF5E8B3A}  (MdzPreviewHandler)
       .md, .markdown      CLSID {5B4B0C7E-2B53-4E43-9C3E-3F7C1A6D2E91}  (MarkdownPreviewHandler)
 
-    Machine-wide, both classes share their own AppID ({CA7A244F-...}), so they run
-    in a prevhost.exe of their own and share one .NET runtime and one WebView2
-    browser process.
+    Machine-wide, each class has an AppID of its own, equal to its CLSID, so each
+    runs in a prevhost.exe of its own. They can't share one: "prevhost.exe {AppID}"
+    serves only the class its AppID names, and activating a second class on the
+    same AppID hangs until Explorer gives up ("This file can't be previewed").
 
     COM ignores an AppID registered in HKCU when it starts a surrogate, so a
     -CurrentUser install uses Windows' own preview-host AppID
@@ -64,7 +65,7 @@ $ErrorActionPreference = 'Stop'
 
 $MDZ_CLSID      = '{CA7A244F-7A83-4B5E-9D7A-9F13EF5E8B3A}'
 $MD_CLSID       = '{5B4B0C7E-2B53-4E43-9C3E-3F7C1A6D2E91}'
-$APPID          = if ($CurrentUser) { '{6d2b5079-2f0b-48dd-ab7f-97cec514d30b}' } else { $MDZ_CLSID }
+$SHARED_APPID   = '{6d2b5079-2f0b-48dd-ab7f-97cec514d30b}'  # Windows' preview host, for -CurrentUser
 $PREVIEW_IID    = '{8895b1c6-b41f-4c1c-a562-0d564250836f}'
 $MDZ_NAME       = 'MDZip Preview Handler'
 $MD_NAME        = 'MDZip Markdown Preview Handler'
@@ -120,10 +121,16 @@ function Register-Class([string] $Clsid, [string] $Name) {
     $clsidKey = "$classes\CLSID\$Clsid"
     if ($PSCmdlet.ShouldProcess($clsidKey, 'Register COM class')) {
         Set-Default $clsidKey $Name
-        Set-ItemProperty -Path $clsidKey -Name 'AppID' -Value $APPID
+        $appId = if ($CurrentUser) { $SHARED_APPID } else { $Clsid }
+        Set-ItemProperty -Path $clsidKey -Name 'AppID' -Value $appId
         New-ItemProperty -Path $clsidKey -Name 'DisableLowILProcessIsolation' -Value 1 -PropertyType DWord -Force | Out-Null
         Set-Default "$clsidKey\InprocServer32" $DllPath
         Set-ItemProperty -Path "$clsidKey\InprocServer32" -Name 'ThreadingModel' -Value 'Apartment'
+    }
+    # Machine-wide: an AppID per class (see .DESCRIPTION). COM ignores one in HKCU.
+    if (-not $CurrentUser -and $PSCmdlet.ShouldProcess("$classes\AppID\$Clsid", 'Register AppID')) {
+        Set-Default "$classes\AppID\$Clsid" $Name
+        Set-ItemProperty -Path "$classes\AppID\$Clsid" -Name 'DllSurrogate' -Value 'Prevhost.exe'
     }
 }
 
@@ -133,11 +140,6 @@ function Register-Class([string] $Clsid, [string] $Name) {
 
 Write-Host "Registering $MDZ_CLSID ($MDZ_NAME)..."
 Register-Class $MDZ_CLSID $MDZ_NAME
-
-if (-not $CurrentUser -and $PSCmdlet.ShouldProcess("$classes\AppID\$APPID", 'Register AppID')) {
-    Set-Default "$classes\AppID\$APPID" $MDZ_NAME
-    Set-ItemProperty -Path "$classes\AppID\$APPID" -Name 'DllSurrogate' -Value 'Prevhost.exe'
-}
 
 # ---------------------------------------------------------------------------
 # .mdz
