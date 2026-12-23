@@ -121,6 +121,24 @@ separate follow-up change.
   `.markdown` to it even when `.md\ShellEx` (and `AssocQueryString`) named our
   handler, in fresh Explorer processes. Turn PowerToys' Markdown preview off to
   test ours; Studio's installer should expect PowerToys users to keep theirs.
+- DPI. prevhost.exe declares no DPI awareness and can't take one on once
+  running, while Explorer's pane is per-monitor aware; with a 150% primary
+  monitor the page filled 2/3 of the pane, or less. What fixed it, all needed:
+  - each panel is created with its host window's DPI awareness, straight inside
+    that window (`CreateParams.Parent`), not in WinForms' parking window, which
+    sits at the system DPI and made WinForms rescale the panel when it moved;
+  - sizes are set with `SetWindowPos` and read with `GetClientRect` inside the
+    window's own DPI context (`PreviewUiThread.InDpiContextOf`): WinForms
+    resets the thread's DPI context on every message it dispatches, and its
+    `SetBounds` rescales in a DPI-unaware process;
+  - WebView2 is hosted through `CoreWebView2Controller` (raw-pixel `Bounds`,
+    `RasterizationScale` from `GetDpiForWindow`), not the WinForms control.
+  Plain per-monitor awareness for the whole thread broke hosts that aren't
+  per-monitor aware: Windows won't parent a window under one of a different
+  awareness, and the preview stayed blank.
+- WebView2 shares one browser process per user data folder across processes,
+  and refuses a controller (0x8007139F) to a host whose DPI awareness differs
+  from the ones already using it. The folder is split by DPI awareness.
 - Explorer's shared preview host ("Microsoft Preview Creator",
   `prevhost.exe {914FEED8-...}`) and each Explorer process remember the handler
   they found for a file type; restart them after changing registrations.

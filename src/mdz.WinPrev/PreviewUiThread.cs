@@ -25,6 +25,33 @@ internal static class PreviewUiThread
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern int GetAwarenessFromDpiAwarenessContext(IntPtr dpiContext);
 
+    /// <summary>The DPI awareness of <paramref name="hwnd"/>: 0 unaware, 1 system, 2 per-monitor.</summary>
+    public static int DpiAwarenessOf(IntPtr hwnd) =>
+        GetAwarenessFromDpiAwarenessContext(GetWindowDpiAwarenessContext(hwnd));
+
+    /// <summary>
+    /// Runs <paramref name="action"/> with this thread in <paramref name="hwnd"/>'s
+    /// DPI awareness, so sizes read or set on it are the window's own pixels.
+    /// WinForms resets the thread's DPI context while it dispatches messages,
+    /// so a context set earlier can't be relied on.
+    /// </summary>
+    public static void InDpiContextOf(IntPtr hwnd, Action action)
+    {
+        var context = hwnd != IntPtr.Zero ? GetWindowDpiAwarenessContext(hwnd) : IntPtr.Zero;
+        if (context == IntPtr.Zero)
+            context = DpiAwarenessContextPerMonitorAwareV2;
+        var previous = SetThreadDpiAwarenessContext(context);
+        try
+        {
+            action();
+        }
+        finally
+        {
+            if (previous != IntPtr.Zero)
+                SetThreadDpiAwarenessContext(previous);
+        }
+    }
+
     /// <summary>
     /// Call on the UI thread before creating a preview panel: makes the windows
     /// this thread creates from now on as DPI aware as <paramref name="parent"/>.

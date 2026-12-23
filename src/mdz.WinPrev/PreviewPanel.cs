@@ -2,8 +2,8 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Windows.Forms;
 using MDZip.WinPrev.Preview;
+using System.Runtime.InteropServices;
 using Microsoft.Web.WebView2.Core;
-using Microsoft.Web.WebView2.WinForms;
 
 namespace MDZip.WinPrev;
 
@@ -21,20 +21,27 @@ internal sealed class PreviewPanel : UserControl
     };
 
     private readonly Color _background;
-    private WebView2? _webView;
+    private CoreWebView2Controller? _controller;
     private Label? _fallback;
     private PreviewContent? _content;
     private bool _initializing;
     private bool _ready;
     private bool _closed;
 
-    public PreviewPanel()
+    private readonly IntPtr _hostWindow;
+
+    /// <param name="hostWindow">The host's window the panel goes in, when known: the
+    /// panel is created inside it (see <see cref="CreateParams"/>).</param>
+    public PreviewPanel(IntPtr hostWindow)
     {
+        _hostWindow = hostWindow;
         var dark = WebViewHost.SystemUsesDarkTheme();
         _background = dark ? Color.FromArgb(0x1e, 0x1e, 0x1e) : Color.White;
         BackColor = _background;
         ForeColor = dark ? Color.FromArgb(0xd4, 0xd4, 0xd4) : Color.FromArgb(0x1a, 0x1a, 0x1a);
-        Dock = DockStyle.Fill;
+        // Sized in raw pixels by the handler (SetWindowPos), never by WinForms
+        // layout or DPI scaling: see StartWebView.
+        AutoScaleMode = AutoScaleMode.None;
     }
 
     /// <summary>Shows <paramref name="content"/>, which the panel then owns and disposes.</summary>
@@ -80,22 +87,32 @@ internal sealed class PreviewPanel : UserControl
                 return;
             }
 
-            var env = await WebViewHost.GetEnvironmentAsync();
+            var env = await WebViewHost.GetEnvironmentAsync(PreviewUiThread.DpiAwarenessOf(Handle));
             if (_closed)
                 return;
 
-            _webView = new WebView2
+            // The core controller, not the WinForms WebView2 control: WinForms in a
+            // DPI-unaware process (prevhost.exe) rescales child bounds on a scaled
+            // monitor, and the page came out at 2/3 size per level at 150%. The
+            // controller's Bounds are raw pixels, set from this window's Win32
+            // client rectangle (see WndProc).
+            Task<CoreWebView2Controller>? creating = null;
+            PreviewUiThread.InDpiContextOf(Handle, () => creating = env.CreateCoreWebView2ControllerAsync(Handle));
+            var controller = await creating!;
+            if (_closed)
             {
-                Dock = DockStyle.Fill,
-                DefaultBackgroundColor = _background,
-            };
-            Controls.Add(_webView);
-
-            await _webView.EnsureCoreWebView2Async(env);
-            if (_closed)
+                controller.Close();
                 return;
+            }
+            _controller = controller;
+            controller.DefaultBackgroundColor = _background;
+            // Render at the panel's own DPI, not whatever the thread's context says.
+            controller.ShouldDetectMonitorScaleChanges = false;
+            controller.RasterizationScale = RasterizationScale();
+            UpdateControllerBounds();
+            controller.IsVisible = true;
 
-            Configure(_webView.CoreWebView2, env);
+            Configure(controller.CoreWebView2, env);
             _ready = true;
             Log.Write("WebView2 controller ready");
             Navigate();
@@ -107,8 +124,7 @@ internal sealed class PreviewPanel : UserControl
         catch (Exception ex)
         {
             Log.Write("WebView2 initialization failed: " + ex);
-            _webView?.Dispose();
-            _webView = null;
+            CloseController();
             ShowFallback(
                 "Preview unavailable" + Environment.NewLine + Environment.NewLine +
                 "The Microsoft Edge WebView2 Runtime could not start: " + ex.Message);
@@ -211,20 +227,119 @@ internal sealed class PreviewPanel : UserControl
 
     private void Navigate()
     {
-        if (_webView?.CoreWebView2 is { } core && _content is not null)
+        if (_controller?.CoreWebView2 is { } core && _content is not null)
             core.Navigate(_content.DocumentUrl.AbsoluteUri);
     }
+
+    private void CloseController()
+    {
+        var controller = _controller;
+        _controller = null;
+        try
+        {
+            controller?.Close();
+        }
+        catch (Exception ex)
+        {
+            Log.Write("Closing the WebView2 controller failed: " + ex.Message);
+        }
+    }
+
+    /// <summary>Sizes the WebView2 (or the fallback text) to this window, in raw pixels.</summary>
+    private void UpdateControllerBounds()
+    {
+        if (!IsHandleCreated)
+            return;
+        PreviewUiThread.InDpiContextOf(Handle, () =>
+        {
+            if (!GetClientRect(Handle, out var client))
+                return;
+            var width = Math.Max(0, client.Right - client.Left);
+            var height = Math.Max(0, client.Bottom - client.Top);
+            if (_controller is { } controller)
+                controller.Bounds = new Rectangle(0, 0, width, height);
+            if (_fallback is { IsHandleCreated: true } fallback)
+                SetWindowPos(fallback.Handle, IntPtr.Zero, 0, 0, width, height, SwpNoZOrder | SwpNoActivate);
+        });
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        base.WndProc(ref m);
+        switch (m.Msg)
+        {
+            case WmSize:
+                UpdateControllerBounds();
+                break;
+            case WmDpiChangedAfterParent:
+                if (_controller is { } controller)
+                    controller.RasterizationScale = RasterizationScale();
+                UpdateControllerBounds();
+                break;
+            case WmMove:
+                _controller?.NotifyParentWindowPositionChanged();
+                break;
+        }
+    }
+
+    protected override void OnGotFocus(EventArgs e)
+    {
+        base.OnGotFocus(e);
+        _controller?.MoveFocus(CoreWebView2MoveFocusReason.Programmatic);
+    }
+
+    /// <summary>
+    /// Creates the window straight inside the host's. Unparented WinForms controls
+    /// start in WinForms' parking window, which is at the system DPI; moved into a
+    /// host window at another DPI, the panel was rescaled (530x613 became 353x409).
+    /// </summary>
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            if (_hostWindow != IntPtr.Zero)
+            {
+                cp.Parent = _hostWindow;
+                cp.Style |= WsChild;
+            }
+            return cp;
+        }
+    }
+
+    /// <summary>The panel's DPI as a WebView2 rasterization scale.</summary>
+    private double RasterizationScale()
+    {
+        var dpi = IsHandleCreated ? GetDpiForWindow(Handle) : 0;
+        return dpi == 0 ? 1.0 : dpi / 96.0;
+    }
+
+    private const int WsChild = 0x40000000;
+    private const int WmMove = 0x0003;
+    private const int WmSize = 0x0005;
+    private const int WmDpiChangedAfterParent = 0x02E3;
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hwnd);
+    internal const uint SwpNoZOrder = 0x0004;
+    internal const uint SwpNoActivate = 0x0010;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Win32Rect { public int Left, Top, Right, Bottom; }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetClientRect(IntPtr hWnd, out Win32Rect rect);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
 
     private void ShowFallback(string text)
     {
         if (_closed)
             return;
-        if (_webView is not null)
-        {
-            Controls.Remove(_webView);
-            _webView.Dispose();
-            _webView = null;
-        }
+        CloseController();
 
         if (_fallback is null)
         {
@@ -240,6 +355,7 @@ internal sealed class PreviewPanel : UserControl
             Controls.Add(_fallback);
         }
         _fallback.Text = text;
+        UpdateControllerBounds();
     }
 
     private static Uri? TryUri(string? value) =>
@@ -262,8 +378,7 @@ internal sealed class PreviewPanel : UserControl
         if (disposing)
         {
             _closed = true;
-            _webView?.Dispose();
-            _webView = null;
+            CloseController();
             _fallback?.Dispose();
             _content?.Dispose();
             _content = null;

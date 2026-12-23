@@ -70,7 +70,8 @@ files when the user clicks a link to one; a clicked `http(s)`/`mailto` link
 opens in the default browser or mail app. Downloads, permissions, dev tools,
 autofill and most of the context menu are off.
 
-WebView2 keeps its profile in `%LOCALAPPDATA%\MDZip\PreviewHandler\WebView2`,
+WebView2 keeps its profile in `%LOCALAPPDATA%\MDZip\PreviewHandler\WebView2`
+(one subfolder per DPI awareness of the host window: `PerMonitor`, `System`, `Unaware`),
 never next to the DLL. The handler itself writes no registry keys. If the
 WebView2 runtime is missing (some Windows 10 PCs) the pane shows a plain message
 saying so.

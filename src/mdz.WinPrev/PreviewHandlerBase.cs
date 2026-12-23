@@ -205,7 +205,10 @@ public abstract class PreviewHandlerBase :
             // The panel's windows (and the WebView2 ones created inside it later)
             // take the DPI awareness of the window they will live in.
             PreviewUiThread.MatchDpiAwareness(parent);
-            var panel = new PreviewPanel();
+            // Created straight inside the host's window, not in WinForms' parking
+            // window: that one is at the system DPI, and moving the panel to a
+            // window at another DPI made WinForms rescale it.
+            var panel = new PreviewPanel(parent);
             panel.CreateControl();
             return panel;
         });
@@ -237,13 +240,23 @@ public abstract class PreviewHandlerBase :
         {
             if (panel.IsDisposed)
                 return;
-            if ((rect.Right - rect.Left <= 0 || rect.Bottom - rect.Top <= 0) &&
-                parent != IntPtr.Zero &&
-                GetClientRect(parent, out var parentRect))
+            if ((rect.Right - rect.Left <= 0 || rect.Bottom - rect.Top <= 0) && parent != IntPtr.Zero)
             {
-                rect = parentRect;
+                PreviewUiThread.InDpiContextOf(parent, () =>
+                {
+                    if (GetClientRect(parent, out var parentRect))
+                        rect = parentRect;
+                });
             }
-            panel.SetBounds(rect.Left, rect.Top, Math.Max(0, rect.Right - rect.Left), Math.Max(0, rect.Bottom - rect.Top));
+            // Raw pixels, as the host gave them, set in the panel's own DPI
+            // context: WinForms' SetBounds, or a call under the context WinForms
+            // leaves on the thread, rescaled them (530x613 became 353x409).
+            PreviewUiThread.InDpiContextOf(panel.Handle, () =>
+            {
+                PreviewPanel.SetWindowPos(panel.Handle, IntPtr.Zero, rect.Left, rect.Top,
+                    Math.Max(0, rect.Right - rect.Left), Math.Max(0, rect.Bottom - rect.Top),
+                    PreviewPanel.SwpNoZOrder | PreviewPanel.SwpNoActivate);
+            });
         });
     }
 
