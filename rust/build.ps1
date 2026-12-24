@@ -5,7 +5,8 @@
 
 .DESCRIPTION
     Puts the toolchain's own dlltool on PATH (the windows crate's build needs
-    it) and runs cargo. Any arguments go to cargo; the default is a release build.
+    it), links with the toolchain's own MinGW files even where another MinGW
+    is installed, and runs cargo. Any arguments go to cargo; the default is a release build.
     The DLL lands in rust\target\release\mdz_win_prev.dll.
 
 .EXAMPLE
@@ -28,6 +29,10 @@ try {
     }
     $sysroot = (rustc "+$toolchain" --print sysroot).Trim()
     $env:PATH = "$sysroot\lib\rustlib\x86_64-pc-windows-gnu\bin\self-contained;$env:PATH"
+    # Always link with the toolchain's own MinGW files. Left to guess, rustc
+    # uses a system MinGW's when it finds one (GitHub's Windows runners have
+    # one), and the link then fails with "cannot find crt2.o".
+    $env:RUSTFLAGS = "$env:RUSTFLAGS -C link-self-contained=yes".Trim()
     $cargoArgs = if ($args.Count) { @($args) } else { @('build', '--release') }
     cargo "+$toolchain" @($cargoArgs)
     exit $LASTEXITCODE
