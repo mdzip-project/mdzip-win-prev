@@ -30,8 +30,11 @@ request routing, the CSP, navigation and the archive checks.
 The DLL is `rust\target\release\mdz_win_prev.dll` (x64). It imports only
 Windows' own DLLs: no `WebView2Loader.dll`, no C runtime to install.
 
-The crate builds with Rust's **GNU** toolchain (`rust-toolchain.toml`), which
-brings its own linker, so a build needs only `rustup`, no Visual Studio. Two
+The crate builds with Rust's **GNU** toolchain (`stable-x86_64-pc-windows-gnu`),
+which brings its own linker, so a build needs only `rustup`, no Visual Studio.
+`build.ps1` names it with `cargo +stable-x86_64-pc-windows-gnu` and installs it
+if it's missing; it isn't in a `rust-toolchain.toml`, because newer
+rustup releases refuse a target tuple in a toolchain file's channel. Two
 things make that work:
 
 - `build.ps1` puts the toolchain's own `dlltool.exe` on PATH.
