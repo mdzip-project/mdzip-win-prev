@@ -109,6 +109,8 @@ async function main() {
       // Rendered (eye) and source (#) views, as in Studio; no split view in a pane.
       layout: { source: true, split: false, preview: true },
       lineNumbers: true,
+      // The source view's only toolbar button here; without it the row goes too.
+      whitespace: false,
       contextMenu: { editor: true, preview: true },
       // An archive's file list, as in Studio (it starts closed). A plain
       // Markdown file is the only file there is.
