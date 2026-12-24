@@ -5,10 +5,13 @@ using System.Runtime.InteropServices;
 namespace PreviewHarness;
 
 /// <summary>
-/// Loads mdz.WinPrev.comhost.dll with LoadLibrary + DllGetClassObject (no registry)
-/// and drives the preview handler through its COM vtables, as prevhost.exe does.
+/// Loads the handler DLL with LoadLibrary + DllGetClassObject (no registry) and
+/// drives the preview handler through its COM vtables, as prevhost.exe does. The
+/// DLL is the .NET build's mdz.WinPrev.comhost.dll or the Rust build's
+/// mdz_win_prev.dll: both export DllGetClassObject for the same CLSIDs.
 ///
 ///   PreviewHarness.exe --comhost path\mdz.WinPrev.comhost.dll [options] file...
+///   PreviewHarness.exe --dll path\mdz_win_prev.dll [options] file...     (--dll is --comhost by another name)
 ///     --stress N        select the files in turn N times, every --interval ms, then exit
 ///     --interval MS     (default 150)
 ///     --screenshot P    after the first file loads (--wait ms), save the window to P and exit
@@ -34,7 +37,8 @@ internal static class Program
         {
             switch (args[i])
             {
-                case "--comhost": comhost = args[++i]; break;
+                case "--comhost":
+                case "--dll": comhost = args[++i]; break;
                 case "--stress": stress = int.Parse(args[++i]); break;
                 case "--interval": interval = int.Parse(args[++i]); break;
                 case "--screenshot": screenshot = args[++i]; break;
@@ -46,7 +50,7 @@ internal static class Program
         }
         if ((comhost is null && !surrogate) || files.Count == 0)
         {
-            Console.Error.WriteLine("usage: PreviewHarness --comhost <comhost.dll> [--stress N] [--screenshot png] file...");
+            Console.Error.WriteLine("usage: PreviewHarness --comhost <comhost.dll> | --dll <mdz_win_prev.dll> [--stress N] [--screenshot png] file...");
             return 2;
         }
 
@@ -184,7 +188,7 @@ internal sealed class HarnessForm : Form
     }
 }
 
-/// <summary>DllGetClassObject from a comhost DLL.</summary>
+/// <summary>DllGetClassObject from the handler DLL (comhost or native).</summary>
 internal sealed unsafe class ComHost
 {
     private readonly delegate* unmanaged[Stdcall]<Guid*, Guid*, IntPtr*, int> _getClassObject;

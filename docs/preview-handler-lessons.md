@@ -149,13 +149,36 @@ separate follow-up change.
   build (needed for MSIX) needs a native loader that starts the bundled runtime
   through hostfxr itself.
 
+## Learned in the Rust port (December 2026)
+
+`rust/` is the same handler as one native DLL (see `rust/README.md`).
+
+- In the C# build, `DoPreview` took about 2.8 s on a cold prevhost: the .NET
+  runtime starts on the host's COM thread, so Explorer waits for it. The
+  Rust build returns from `DoPreview` in a few milliseconds and has a WebView2
+  controller in about 0.5 s.
+- Microsoft's `WebView2LoaderStatic.lib` is MSVC-only: it needs the MSVC C
+  runtime (`__security_cookie`, thread-safe statics), so a GNU-toolchain build
+  can't link it. The loader's work (find the runtime in EdgeUpdate's
+  `ClientState` key, call `CreateWebViewEnvironmentWithOptionsInternal` in
+  `EmbeddedBrowserWebView.dll`) is done in Rust instead, as other open-source
+  loaders do.
+- The `windows` crate's `raw-dylib` imports need `dlltool` and a GNU
+  assembler on windows-gnu; Rust's MinGW toolchain ships dlltool but no
+  assembler. A vendored `windows-link` declares the functions without a
+  library on that target, and `build.rs` names the libraries.
+- Without WinForms there's nothing resetting the thread's DPI context between
+  messages, but sizes are still set inside each window's own DPI context, as
+  the C# build does, since panels of different awareness share the thread.
+
 ## Useful References
 
 - Current working COM registration: `scripts/install.ps1`
 - COM handlers and STA UI thread: `src/mdz.WinPrev/PreviewHandlerBase.cs`, `PreviewHandlers.cs`, `PreviewUiThread.cs`
 - WebView2 host: `src/mdz.WinPrev/PreviewPanel.cs`
 - Request routing and navigation policy: `src/mdz.WinPrev/Preview/`
-- Test harness: `tools/PreviewHarness`
+- Test harness: `tools/PreviewHarness` (`--comhost` or `--dll`: either build's DLL)
+- Rust build: `rust/` (`rust/README.md`)
 - Rendering: the page script built from `web/` (MDZip's reading view, `@mdzip/editor`), embedded from `src/mdz.WinPrev/Web/`
 - Prior failed/experimental attempts (both moved to the workspace archive):
   - `../archive/mdzip-win-preview`

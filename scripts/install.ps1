@@ -3,8 +3,11 @@
     Registers the MDZip File Explorer preview handlers: .mdz, and optionally Markdown (.md and the like).
 
 .DESCRIPTION
-    Writes the registry entries the Windows Shell needs to load mdz.WinPrev as a
-    preview handler (InprocServer32 in a prevhost.exe surrogate):
+    Writes the registry entries the Windows Shell needs to load the handler as a
+    preview handler (InprocServer32 in a prevhost.exe surrogate). The handler is
+    either the .NET build (mdz.WinPrev.comhost.dll, needs the .NET 10 Desktop
+    Runtime) or, with -Rust, the native build (mdz_win_prev.dll, from rust/).
+    Both register as the same classes, so installing one replaces the other:
 
       .mdz                CLSID {CA7A244F-7A83-4B5E-9D7A-9F13EF5E8B3A}  (MdzPreviewHandler)
       .md, .markdown, .mdown, .mkdn, .mkd, .mdwn, .mdtxt, .mdtext
@@ -19,7 +22,8 @@
     -CurrentUser install uses Windows' own preview-host AppID
     {6d2b5079-2f0b-48dd-ab7f-97cec514d30b}, as per-user PowerToys does. That
     prevhost.exe is shared with other per-user preview handlers, and a process can
-    load only one .NET runtime: fine for development, not for shipping.
+    load only one .NET runtime: fine for development, not for shipping. (The Rust
+    build loads no runtime, so that limit doesn't apply to it.)
 
     -CurrentUser registers for the current user only (HKCU, no Administrator),
     which overrides a machine-wide registration (such as MDZip Studio's) for that
@@ -31,7 +35,13 @@
     uninstall.ps1 can put it back.
 
 .PARAMETER DllPath
-    Path to mdz.WinPrev.comhost.dll. Defaults to the one next to this script.
+    Path to the handler DLL: mdz.WinPrev.comhost.dll, or with -Rust
+    mdz_win_prev.dll. Defaults to the one next to this script; with -Rust, to
+    ..\rust\target\release\mdz_win_prev.dll when there is none there.
+
+.PARAMETER Rust
+    Register the native Rust build (mdz_win_prev.dll) instead of the .NET one.
+    It needs no .NET runtime. See rust/README.md for building it.
 
 .PARAMETER IconPath
     Optional .ico/.exe/.dll icon for .mdz files ("file,index" allowed). Defaults to
@@ -49,13 +59,17 @@
 
 .EXAMPLE
     .\install.ps1 -DllPath ".\publish\mdz.WinPrev.comhost.dll" -Markdown -CurrentUser
+
+.EXAMPLE
+    .\install.ps1 -Rust -Markdown
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [string] $DllPath,
     [string] $IconPath,
     [switch] $Markdown,
-    [switch] $CurrentUser
+    [switch] $CurrentUser,
+    [switch] $Rust
 )
 
 Set-StrictMode -Version Latest
@@ -85,13 +99,33 @@ $backup  = "Registry::$hive\Software\MDZip\WinPrev\PreviousPreviewHandlers"
 # ---------------------------------------------------------------------------
 
 if (-not $DllPath) {
-    $DllPath = Join-Path $PSScriptRoot 'mdz.WinPrev.comhost.dll'
+    if ($Rust) {
+        $DllPath = Join-Path $PSScriptRoot 'mdz_win_prev.dll'
+        if (-not (Test-Path $DllPath)) {
+            $DllPath = Join-Path $PSScriptRoot '..\rust\target\release\mdz_win_prev.dll'
+        }
+    }
+    else {
+        $DllPath = Join-Path $PSScriptRoot 'mdz.WinPrev.comhost.dll'
+    }
 }
 if (-not (Test-Path $DllPath)) {
-    Write-Error "DLL not found: $DllPath`nPublish first: dotnet publish src/mdz.WinPrev/mdz.WinPrev.csproj -c Release -f net10.0-windows -r win-x64 --self-contained false -o publish"
+    if ($Rust) {
+        Write-Error "DLL not found: $DllPath`nBuild first: .\rust\build.ps1 (see rust/README.md)"
+    }
+    else {
+        Write-Error "DLL not found: $DllPath`nPublish first: dotnet publish src/mdz.WinPrev/mdz.WinPrev.csproj -c Release -f net10.0-windows -r win-x64 --self-contained false -o publish"
+    }
 }
 $DllPath = (Resolve-Path $DllPath).Path
 Write-Host "DLL path: $DllPath"
+$isRustDll = [IO.Path]::GetFileName($DllPath) -ieq 'mdz_win_prev.dll'
+if ($Rust -and -not $isRustDll) {
+    Write-Warning "-Rust given, but $([IO.Path]::GetFileName($DllPath)) isn't mdz_win_prev.dll."
+}
+elseif (-not $Rust -and $isRustDll) {
+    Write-Warning 'This is the Rust build; pass -Rust next time to say so.'
+}
 
 if (-not $IconPath) {
     $siblingIconPath = Join-Path $PSScriptRoot '..\..\mdzip-mark\ico\mdzip-mark-square.ico'

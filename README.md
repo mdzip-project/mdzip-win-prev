@@ -95,7 +95,7 @@ saying so.
 ## Requirements
 
 - Windows 10 or Windows 11 (x64)
-- [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) (framework-dependent build)
+- [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) (framework-dependent build) — not for the Rust build
 - [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) (part of Windows 11)
 
 ## Building
@@ -118,6 +118,22 @@ dotnet publish src/mdz.WinPrev/mdz.WinPrev.csproj -c Release -f net10.0-windows 
 MDZip Studio's own release build produces this same output (via
 `scripts/publish-preview-handler.cjs` in the `mdzip-studio` repo) and bundles it
 into its installer.
+
+### The Rust build (no .NET)
+
+[`rust/`](rust/) holds a port of the handler to one native DLL,
+`mdz_win_prev.dll`, which needs no .NET runtime. It registers as the same two
+classes and runs the same page script. It builds with `rustup` alone (no
+Visual Studio):
+
+```powershell
+.\rust\build.ps1          # release build: rust\target\release\mdz_win_prev.dll
+.\rust\build.ps1 test     # unit tests
+```
+
+Register it with `.\scripts\install.ps1 -Rust -Markdown` (elevated). See
+[rust/README.md](rust/README.md) for how it is built, its WebView2 loader, and
+how it compares with the .NET build.
 
 ## Manual installation (standalone / development)
 
