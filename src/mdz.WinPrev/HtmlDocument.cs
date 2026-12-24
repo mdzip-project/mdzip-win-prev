@@ -57,6 +57,9 @@ internal static class HtmlDocument
         "    [hidden] { display: none !important; }\n" +
         "    #mdz-preview-host { position: absolute; inset: 0; }\n" +
         "    #mdz-preview-host > .mdzip-root { position: absolute !important; inset: 0 !important; height: auto !important; min-height: 0 !important; }\n" +
+        // The view's toolbar keeps a 48px minimum whatever its density; in a
+        // pane, let the dense buttons and padding set its height.
+        "    #mdz-preview-host .mdzip-root .toolbar { min-height: 0; }\n" +
         "    #mdz-preview-error { position: absolute; inset: 0; padding: 24px; font-family: \"Segoe UI\", sans-serif; }\n" +
         "    #mdz-preview-error h2 { color: #b91c1c; margin: 0 0 8px; } #mdz-preview-error p { color: #374151; line-height: 1.6; }\n" +
         "    @media (prefers-color-scheme: dark) { #mdz-preview-error h2 { color: #f87171; } #mdz-preview-error p { color: #c0c0c0; } }";

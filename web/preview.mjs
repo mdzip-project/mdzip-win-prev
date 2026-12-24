@@ -118,6 +118,8 @@ async function main() {
       search: false,
       title: { visible: false, editable: false },
     },
+    // The smallest toolbar: a preview pane is short of room.
+    toolbarDensity: 'dense',
     initialLayout: 'preview',
     initialColorScheme: dark ? 'dark' : 'light',
     navigationButtonActive: false,
