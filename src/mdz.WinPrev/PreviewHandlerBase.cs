@@ -29,9 +29,33 @@ public abstract class PreviewHandlerBase :
     private string? _filePath;
     private IntPtr _parentHwnd;
     private RECT _previewRect;
-    private PreviewPanel? _panel;
-    private IntPtr _panelHandle;
+    private PanelSlot? _slot;
     private object? _site;
+
+    /// <summary>
+    /// One preview's panel, which the UI thread creates later: <see cref="DoPreview"/>
+    /// queues its creation and returns. The panel is created inside the host's
+    /// window, and creating a window inside another process's window waits for
+    /// that process to answer; the host is itself waiting for DoPreview, so
+    /// waiting here could hang the preview for good (seen in File Explorer when
+    /// it passed an empty rectangle). Everything done to the panel later is
+    /// queued on the same thread, so it runs after the panel exists.
+    /// </summary>
+    private sealed class PanelSlot
+    {
+        public PreviewPanel? Panel;   // UI thread only
+        public volatile bool Closed;
+        private long _handle;
+
+        public IntPtr Handle
+        {
+            get => new(Interlocked.Read(ref _handle));
+            set => Interlocked.Exchange(ref _handle, value);
+        }
+
+        /// <summary>The panel, when it exists and is still in use. UI thread only.</summary>
+        public PreviewPanel? Live => Panel is { IsDisposed: false } panel && !Closed ? panel : null;
+    }
 
     protected PreviewHandlerBase()
     {
@@ -60,8 +84,14 @@ public abstract class PreviewHandlerBase :
         Log.Write($"SetWindow hwnd={hwnd} rect={FormatRect(prc)}");
         _parentHwnd = hwnd;
         _previewRect = prc;
-        if (_panel is not null && hwnd != IntPtr.Zero)
-            SetParent(_panelHandle, hwnd);
+        if (_slot is { } slot && hwnd != IntPtr.Zero)
+        {
+            PreviewUiThread.Post(() =>
+            {
+                if (slot.Live is not null)
+                    SetParent(slot.Handle, hwnd);
+            });
+        }
         UpdatePanelBounds();
     }
 
@@ -77,17 +107,7 @@ public abstract class PreviewHandlerBase :
         if (string.IsNullOrEmpty(_filePath))
             return;
 
-        try
-        {
-            EnsurePanelCreated();
-        }
-        catch (Exception ex)
-        {
-            // Explorer drops the error; without this line a blank pane leaves no trace.
-            Log.Write("Panel creation failed: " + ex);
-            throw;
-        }
-        var panel = _panel!;
+        var slot = EnsurePanelCreated();
 
         PreviewContent? content = null;
         string? heading = null, detail = null;
@@ -109,7 +129,8 @@ public abstract class PreviewHandlerBase :
 
         PreviewUiThread.Post(() =>
         {
-            if (panel.IsDisposed)
+            var panel = slot.Live;
+            if (panel is null)
             {
                 content?.Dispose();
                 return;
@@ -130,14 +151,13 @@ public abstract class PreviewHandlerBase :
 
     void IPreviewHandler.SetFocus()
     {
-        var panel = _panel;
-        if (panel is not null)
-            PreviewUiThread.Post(() => { if (!panel.IsDisposed) panel.Focus(); });
+        if (_slot is { } slot)
+            PreviewUiThread.Post(() => slot.Live?.Focus());
     }
 
     void IPreviewHandler.QueryFocus(out IntPtr phwnd)
     {
-        phwnd = _panelHandle;
+        phwnd = _slot?.Handle ?? IntPtr.Zero;
     }
 
     [PreserveSig]
@@ -153,7 +173,7 @@ public abstract class PreviewHandlerBase :
 
     void IOleWindow.GetWindow(out IntPtr phwnd)
     {
-        phwnd = _panelHandle;
+        phwnd = _slot?.Handle ?? IntPtr.Zero;
     }
 
     void IOleWindow.ContextSensitiveHelp(bool fEnterMode) { /* not implemented */ }
@@ -203,46 +223,59 @@ public abstract class PreviewHandlerBase :
     // Helpers
     // -------------------------------------------------------------------------
 
-    private void EnsurePanelCreated()
+    /// <summary>Queues the panel's creation, if it isn't already, without waiting for it.</summary>
+    private PanelSlot EnsurePanelCreated()
     {
-        if (_panel is not null)
-            return;
+        if (_slot is { } existing)
+            return existing;
 
+        var slot = new PanelSlot();
+        _slot = slot;
         var parent = _parentHwnd;
         Log.Write($"Creating panel in hwnd={parent}");
-        var started = System.Diagnostics.Stopwatch.StartNew();
-        // Creating a window inside another process's window waits on that
-        // process's UI thread: say so in the log if it takes unusually long.
-        using var slow = new System.Threading.Timer(_ => Log.Write($"Panel creation still waiting after {started.ElapsedMilliseconds} ms"),
-            null, 2000, 5000);
-        _panel = PreviewUiThread.Invoke(() =>
+        PreviewUiThread.Post(() =>
         {
-            // The panel's windows (and the WebView2 ones created inside it later)
-            // take the DPI awareness of the window they will live in.
-            PreviewUiThread.MatchDpiAwareness(parent);
-            // Created straight inside the host's window, not in WinForms' parking
-            // window: that one is at the system DPI, and moving the panel to a
-            // window at another DPI made WinForms rescale it.
-            var panel = new PreviewPanel(parent);
-            panel.CreateControl();
-            return panel;
-        });
-        _panelHandle = PreviewUiThread.Invoke(() => _panel.Handle);
-        Log.Write($"PreviewPanel handle={_panelHandle}");
+            if (slot.Closed)
+                return;
+            var started = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                // The panel's windows (and the WebView2 ones created inside it later)
+                // take the DPI awareness of the window they will live in.
+                PreviewUiThread.MatchDpiAwareness(parent);
+                // Created straight inside the host's window, not in WinForms' parking
+                // window: that one is at the system DPI, and moving the panel to a
+                // window at another DPI made WinForms rescale it.
+                var panel = new PreviewPanel(parent);
+                panel.CreateControl();
+                slot.Panel = panel;
+                slot.Handle = panel.Handle;
+            }
+            catch (Exception ex)
+            {
+                // Explorer would never know; without this a blank pane leaves no trace.
+                Log.Write("Panel creation failed: " + ex);
+                return;
+            }
+            Log.Write($"PreviewPanel handle={slot.Handle} ({started.ElapsedMilliseconds} ms)");
 
-        if (_parentHwnd != IntPtr.Zero)
-        {
-            SetParent(_panelHandle, _parentHwnd);
-            UpdatePanelBounds();
-            var panel = _panel;
-            PreviewUiThread.Post(() => { if (!panel.IsDisposed) panel.Show(); });
-        }
+            if (slot.Closed)
+                return; // unloaded meanwhile: the queued dispose takes it
+            if (parent != IntPtr.Zero)
+            {
+                SetParent(slot.Handle, parent);
+                slot.Panel.Show();
+            }
+        });
+        // Sized with the latest rectangle, after the panel is created.
+        UpdatePanelBounds();
+        return slot;
     }
 
     private void UpdatePanelBounds()
     {
-        var panel = _panel;
-        if (panel is null)
+        var slot = _slot;
+        if (slot is null)
             return;
 
         var rect = _previewRect;
@@ -253,7 +286,8 @@ public abstract class PreviewHandlerBase :
         // pixels as Explorer's rectangle.
         PreviewUiThread.Post(() =>
         {
-            if (panel.IsDisposed)
+            var panel = slot.Live;
+            if (panel is null)
                 return;
             if ((rect.Right - rect.Left <= 0 || rect.Bottom - rect.Top <= 0) && parent != IntPtr.Zero)
             {
@@ -277,11 +311,11 @@ public abstract class PreviewHandlerBase :
 
     private void DisposePanel()
     {
-        var panel = _panel;
-        if (panel is null)
+        var slot = _slot;
+        if (slot is null)
             return;
-        _panel = null;
-        _panelHandle = IntPtr.Zero;
+        _slot = null;
+        slot.Closed = true;
 
         // Waits briefly so the old page is gone before the next file's appears,
         // without blocking Explorer if the UI thread is busy.
@@ -291,7 +325,7 @@ public abstract class PreviewHandlerBase :
         var done = false;
         PreviewUiThread.Post(() =>
         {
-            try { panel.Dispose(); }
+            try { slot.Panel?.Dispose(); }
             catch (Exception ex) { Log.Write("Panel dispose failed: " + ex.Message); }
             finally
             {
