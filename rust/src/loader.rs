@@ -10,12 +10,17 @@
 //! runtime's `EmbeddedBrowserWebView.dll`. Every app's own copy of Microsoft's
 //! loader calls the runtime this way, so runtimes keep accepting it.
 //!
+//! The registered folder can be out of date: Windows Sandbox's registry names
+//! the version its image came with, while its runtime folder, shared with the
+//! PC, holds only the PC's newer version. Then the newest version folder beside
+//! it is used, as Microsoft's loader does.
+//!
 //! Left out, as this handler never needs them: a browser folder chosen by the
 //! caller, and the loader's developer overrides (`WEBVIEW2_*` environment
 //! variables and the `LoaderOverride` / WebView2 policy registry values).
 
 use std::ffi::c_void;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler, ICoreWebView2EnvironmentOptions,
@@ -66,17 +71,31 @@ pub fn find_runtime() -> Option<Runtime> {
             if !folder.is_absolute() {
                 continue;
             }
-            let Some(version) = folder.file_name().and_then(|n| n.to_str()).map(str::to_owned) else { continue };
-            if !parse_version(&version).is_some_and(|v| v >= MIN_VERSION) {
-                continue;
-            }
-            let client_dll = folder.join("EBWebView").join(ARCH).join("EmbeddedBrowserWebView.dll");
-            if client_dll.is_file() {
+            let found = runtime_in(&folder).or_else(|| folder.parent().and_then(newest_runtime_in));
+            if let Some((version, client_dll)) = found {
                 return Some(Runtime { version: format!("{version}{suffix}"), client_dll });
             }
         }
     }
     None
+}
+
+/// The runtime in `folder`, a version folder such as `...\Application\143.0.3650.80`.
+fn runtime_in(folder: &Path) -> Option<(String, PathBuf)> {
+    let version = folder.file_name()?.to_str()?.to_owned();
+    if !parse_version(&version).is_some_and(|v| v >= MIN_VERSION) {
+        return None;
+    }
+    let client_dll = folder.join("EBWebView").join(ARCH).join("EmbeddedBrowserWebView.dll");
+    client_dll.is_file().then_some((version, client_dll))
+}
+
+/// The newest runtime among the version folders in `application`.
+fn newest_runtime_in(application: &Path) -> Option<(String, PathBuf)> {
+    std::fs::read_dir(application)
+        .ok()?
+        .filter_map(|entry| runtime_in(&entry.ok()?.path()))
+        .max_by_key(|(version, _)| parse_version(version))
 }
 
 fn parse_version(text: &str) -> Option<[u32; 4]> {
@@ -159,5 +178,25 @@ mod tests {
             }
             None => println!("no WebView2 runtime"),
         }
+    }
+
+    /// A registered folder that is gone falls back to the newest one beside it.
+    #[test]
+    fn stale_registered_folder() {
+        let application = std::env::temp_dir().join(format!("mdz-win-prev-loader-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&application);
+        for version in ["150.0.1.2", "159.0.4402.78", "not-a-version"] {
+            let dir = application.join(version).join("EBWebView").join(ARCH);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("EmbeddedBrowserWebView.dll"), b"").unwrap();
+        }
+        std::fs::create_dir_all(application.join("160.0.0.1")).unwrap(); // no runtime inside
+
+        assert!(runtime_in(&application.join("158.0.4370.61")).is_none());
+        let (version, dll) = newest_runtime_in(&application).unwrap();
+        assert_eq!(version, "159.0.4402.78");
+        assert!(dll.ends_with(Path::new("159.0.4402.78").join("EBWebView").join(ARCH).join("EmbeddedBrowserWebView.dll")));
+        assert_eq!(runtime_in(&application.join("150.0.1.2")).unwrap().0, "150.0.1.2");
+        std::fs::remove_dir_all(&application).unwrap();
     }
 }
