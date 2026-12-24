@@ -106,11 +106,13 @@ async function main() {
     markdownExtensions: [mdzipMermaidExtension({ theme: 'auto', loadMermaid }), htmlImageLayout, relativeImages],
     controls: {
       preset: 'viewer',
-      layout: false,
-      lineNumbers: false,
-      contextMenu: { editor: false, preview: true },
-      // A project's file list, as in Studio; a document is just the page.
-      navigation: config.project,
+      // Rendered (eye) and source (#) views, as in Studio; no split view in a pane.
+      layout: { source: true, split: false, preview: true },
+      lineNumbers: true,
+      contextMenu: { editor: true, preview: true },
+      // An archive's file list, as in Studio (it starts closed). A plain
+      // Markdown file is the only file there is.
+      navigation: /\.mdz$/i.test(config.fileName),
       search: false,
       title: { visible: false, editable: false },
     },

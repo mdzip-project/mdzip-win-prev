@@ -14,9 +14,12 @@ Mermaid diagrams, inline SVG links and code highlighting, following the
 system's light or dark theme.
 
 - **Document mode** `.mdz`: the entry point is shown.
-- **Project mode** `.mdz`: the view's file list opens each of the archive's
-  documents (they are never merged, MDZip spec §5.7.3), and links between them
-  work.
+- **Project mode** `.mdz`: the entry point is shown, and each of the archive's
+  documents opens from the file list or a link (they are never merged, MDZip
+  spec §5.7.3).
+- The toolbar switches between the rendered page (eye) and the Markdown
+  source (#), and for an `.mdz` opens the archive's file list (closed at
+  first). Zoom, reading width and theme reset with each file.
 - A manifest `mode` the spec doesn't define (including wrong casing such as
   `"PROJECT"`) shows a message instead: the spec forbids falling back to
   document mode.
