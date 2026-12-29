@@ -13,7 +13,8 @@
 //! The registered folder can be out of date: Windows Sandbox's registry names
 //! the version its image came with, while its runtime folder, shared with the
 //! PC, holds only the PC's newer version. Then the newest version folder beside
-//! it is used, as Microsoft's loader does.
+//! it is used. Microsoft's loader doesn't do this: there it finds no runtime
+//! (MicrosoftEdge/WebView2Feedback#5697).
 //!
 //! Left out, as this handler never needs them: a browser folder chosen by the
 //! caller, and the loader's developer overrides (`WEBVIEW2_*` environment
