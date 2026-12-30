@@ -27,6 +27,9 @@ system's light or dark theme.
   [Thumbnails](#thumbnails)).
 - A plain Markdown file's relative images (`pics/a.png`, `../shared/b.png`)
   are shown from its folder.
+- Images from the web are never loaded: that would tell their website the
+  file was looked at. Each shows as a labeled box, and a bar at the top says
+  to open the file in MDZip Studio to see them or save them in an `.mdz`.
 
 ## Installation
 
