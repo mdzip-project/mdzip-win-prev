@@ -33,12 +33,15 @@ use crate::thumbnail_draw;
 /// Do not change it: installers and existing machines depend on it.
 pub const THUMBNAIL_CLSID: GUID = GUID::from_u128(0xBCF97231_E9B4_4860_8093_C871C0F4CB6D);
 
-/// A longer entry point isn't searched for a title.
+/// A longer entry point isn't searched for a title, and an archive with a
+/// longer manifest is refused.
 const MAX_TEXT: u64 = 1024 * 1024;
 /// A larger cover image is left out.
 const MAX_COVER: u64 = 20 * 1024 * 1024;
 /// More of a title or author than any thumbnail has room for.
 const MAX_LINE: usize = 300;
+/// More of a heading than [`MAX_LINE`] needs, with its marks.
+const MAX_HEADING: usize = 2000;
 
 /// What a thumbnail shows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -53,6 +56,9 @@ pub struct Page {
 /// Reads an archive's [`Page`]. `file_name` gives the title when the document
 /// has none. The error is for the log.
 pub fn describe(bytes: Vec<u8>, file_name: &str) -> Result<Page, String> {
+    if !manifest_fits(&bytes) {
+        return Err(format!("manifest.json is larger than {} MB", MAX_TEXT / (1024 * 1024)));
+    }
     let archive = MdzArchive::open(bytes).map_err(|e| e.message().to_owned())?;
     let field = |name: &str| archive.manifest().and_then(|m| m.get(name));
 
@@ -82,6 +88,31 @@ pub fn describe(bytes: Vec<u8>, file_name: &str) -> Result<Page, String> {
     Ok(Page { title, meta, cover })
 }
 
+/// Whether the manifest's declared size is at most [`MAX_TEXT`]. Opening an
+/// archive reads its manifest, up to mdzip-core's limit of 1 GB for any entry,
+/// so this looks first: at every central directory header for a
+/// `manifest.json`, wherever the bytes hold one. mdzip-core never unpacks more
+/// than the size declared there.
+fn manifest_fits(bytes: &[u8]) -> bool {
+    const NAME: &[u8] = b"manifest.json";
+    let mut rest = bytes;
+    while let Some(at) = rest.iter().position(|&b| b == b'P') {
+        rest = &rest[at..];
+        if rest.starts_with(b"PK\x01\x02")
+            && rest.get(28..30) == Some(&(NAME.len() as u16).to_le_bytes())
+            && rest.get(46..46 + NAME.len()) == Some(NAME)
+        {
+            // ZIP64 keeps a size of its own elsewhere, and puts u32::MAX here.
+            let size = u32::from_le_bytes([rest[24], rest[25], rest[26], rest[27]]);
+            if u64::from(size) > MAX_TEXT {
+                return false;
+            }
+        }
+        rest = &rest[1..];
+    }
+    true
+}
+
 fn read_capped(archive: &MdzArchive, path: &str, max: u64) -> Option<Vec<u8>> {
     if archive.entry_info(path)?.size > max {
         return None;
@@ -105,7 +136,7 @@ fn one_line(text: &str) -> Option<String> {
     (!line.is_empty()).then_some(line)
 }
 
-/// The first `# heading` outside a code fence, without emphasis marks.
+/// The first `# heading` outside a code fence, as plain text.
 fn first_heading(text: &str) -> Option<String> {
     let mut in_fence = false;
     for line in text.strip_prefix('\u{feff}').unwrap_or(text).lines() {
@@ -122,12 +153,67 @@ fn first_heading(text: &str) -> Option<String> {
         if !rest.starts_with(char::is_whitespace) {
             continue;
         }
-        let heading = rest.trim().trim_end_matches('#').replace(['*', '_', '`'], "");
-        if let Some(heading) = one_line(&heading) {
+        let rest = rest.trim();
+        // A closing "#" run stands apart from the text: "# About C#" has none.
+        let open = rest.trim_end_matches('#');
+        let heading = if open.is_empty() || open.ends_with(char::is_whitespace) { open } else { rest };
+        let heading: Vec<char> = heading.chars().take(MAX_HEADING).collect();
+        if let Some(heading) = one_line(&plain_text(&heading)) {
             return Some(heading);
         }
     }
     None
+}
+
+/// Markdown's inline text without its marks: emphasis, code, and links and
+/// images, of which only the text stays. An underscore inside a word is part
+/// of the word.
+fn plain_text(text: &[char]) -> String {
+    let mut plain = String::new();
+    let mut i = 0;
+    while let Some(&c) = text.get(i) {
+        let next = text.get(i + 1);
+        match c {
+            '\\' if next.is_some_and(char::is_ascii_punctuation) => {
+                plain.push(text[i + 1]);
+                i += 1;
+            }
+            '*' | '`' => {}
+            '_' => {
+                let in_word = |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric());
+                if i > 0 && in_word(text.get(i - 1)) && in_word(next) {
+                    plain.push(c);
+                }
+            }
+            '!' if next == Some(&'[') && link(text, i + 1).is_some() => {}
+            '[' => match link(text, i) {
+                Some((label_end, end)) => {
+                    plain.push_str(&plain_text(&text[i + 1..label_end]));
+                    i = end;
+                }
+                None => plain.push(c),
+            },
+            _ => plain.push(c),
+        }
+        i += 1;
+    }
+    plain
+}
+
+/// For the "[" of a `[label](target)`, where its "]" and its ")" are.
+fn link(text: &[char], start: usize) -> Option<(usize, usize)> {
+    let closing = |from: usize, open: char, close: char| {
+        let mut depth = 0;
+        text[from..].iter().position(|&c| {
+            depth += i32::from(c == open) - i32::from(c == close);
+            depth == 0
+        })
+    };
+    let label_end = start + closing(start, '[', ']')?;
+    if text.get(label_end + 1) != Some(&'(') {
+        return None;
+    }
+    Some((label_end, label_end + 1 + closing(label_end + 1, '(', ')')?))
 }
 
 /// The spec's author object, or a plain string, or a list of either.
@@ -290,6 +376,38 @@ pub(crate) mod tests {
         assert_eq!(page(&[("doc.md", text)], manifest(json!({ "entryPoint": "doc.md" }))).title, "Real title");
         assert_eq!(page(&[("doc.md", text)], manifest(json!({ "title": "  " }))).title, "Real title");
         assert_eq!(page(&[("doc.md", "\u{feff}# First line")], None).title, "First line");
+    }
+
+    #[test]
+    fn headings_as_plain_text() {
+        for (markdown, plain) in [
+            ("my_file_name", "my_file_name"),
+            ("_All_ **of** `it`, __and__ more", "All of it, and more"),
+            ("The [Guide](https://a.b/c_(d)) to ![a *logo*](x.png) it", "The Guide to a logo it"),
+            ("[![badge](b.svg)](https://a.b) Tool", "badge Tool"),
+            ("[draft] [ ] plan (v2)", "[draft] [ ] plan (v2)"),
+            ("About C#", "About C#"),
+            ("Closed ##", "Closed"),
+            (r"snake\_case \*starred\*", "snake_case *starred*"),
+        ] {
+            assert_eq!(first_heading(&format!("# {markdown}")).as_deref(), Some(plain));
+        }
+        // Many brackets are cut short rather than searched over and over.
+        assert!(first_heading(&format!("# {}", "[".repeat(1_000_000))).is_some());
+    }
+
+    #[test]
+    fn a_huge_manifest_is_refused_unread() {
+        let padded = |size: usize| {
+            let text = format!("{}{}", r#"{"spec":{"version":"1.1.0"},"title":"Big"}"#, " ".repeat(size));
+            test_zip::build(&[("index.md", b"# A"), ("manifest.json", text.as_bytes())], None)
+        };
+        assert_eq!(describe(padded(1000), "a.mdz").unwrap().title, "Big");
+        assert!(describe(padded(MAX_TEXT as usize), "a.mdz").unwrap_err().contains("manifest.json is larger"));
+        // Only its central directory header matters, not other files' sizes.
+        let long = "x".repeat(MAX_TEXT as usize + 1);
+        assert!(manifest_fits(&test_zip::build(&[("a.md", long.as_bytes())], manifest(json!({ "title": "T" })))));
+        assert!(manifest_fits(b"PK\x01\x02"));
     }
 
     #[test]

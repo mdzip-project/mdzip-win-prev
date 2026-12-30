@@ -21,6 +21,7 @@ use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::core::{Error, Interface, PCWSTR, Result, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
+use crate::svg_check;
 use crate::thumbnail::Page;
 
 /// The .mdz file icon, the one MDZip Studio registers.
@@ -28,6 +29,9 @@ static ICON: &[u8] = include_bytes!("../assets/mdz.ico");
 
 /// A cover with more pixels isn't decoded.
 const MAX_COVER_PIXELS: u64 = 100_000_000;
+/// An SVG cover scaled to more units than this isn't drawn: its own size is
+/// all but zero, or its sides differ absurdly.
+const MAX_SVG_SIDE: f32 = 1e6;
 /// A larger SVG isn't parsed.
 const MAX_SVG_BYTES: usize = 4 * 1024 * 1024;
 
@@ -356,12 +360,20 @@ impl<'a> Canvas<'a> {
     }
 
     /// Direct2D draws SVG 1.1's shapes, gradients, clips and embedded images,
-    /// and skips the rest without saying so: see [`svg_is_drawable`].
+    /// and skips the rest without saying so: see [`svg_check`].
     fn svg_cover(&self, bytes: &[u8], width: f32, height: f32) -> Option<Cover> {
-        if bytes.len() > MAX_SVG_BYTES || !svg_is_drawable(bytes) {
+        if bytes.len() > MAX_SVG_BYTES {
             return None;
         }
-        let stream = unsafe { SHCreateMemStream(Some(bytes)) }?;
+        let bytes = svg_check::without_dashes(bytes);
+        let pixels = |image: &[u8]| {
+            let frame = unsafe { self.decoder(image)?.GetFrame(0) }?;
+            dimensions(&frame).map(|(w, h)| w as u64 * h as u64)
+        };
+        if !svg_check::is_drawable(&bytes, |image| pixels(image).unwrap_or(0)) {
+            return None;
+        }
+        let stream = unsafe { SHCreateMemStream(Some(&bytes)) }?;
         let viewport = |width, height| D2D_SIZE_F { width, height };
         unsafe {
             let document = self.dc.CreateSvgDocument(&stream, viewport(width, height)).ok()?;
@@ -394,6 +406,9 @@ impl<'a> Canvas<'a> {
             }
             let scale = (width / own_w).max(height / own_h);
             let (w, h) = (own_w * scale, own_h * scale);
+            if !(w <= MAX_SVG_SIDE && h <= MAX_SVG_SIDE) {
+                return None;
+            }
             for (name, value) in [(w!("width"), w), (w!("height"), h)] {
                 let length = D2D1_SVG_LENGTH { value, units: D2D1_SVG_LENGTH_UNITS_NUMBER };
                 root.SetAttributeValue2(
@@ -420,21 +435,6 @@ impl<'a> Canvas<'a> {
         }
         Ok(())
     }
-}
-
-/// Whether Direct2D draws this SVG's shapes as a browser would. It has no
-/// style sheets, masks, patterns or filters: shapes that use them come out
-/// black or uncut, so the plain page is drawn instead. It has no text either,
-/// but a cover without its words still looks right: they would be too small
-/// to read, and the title is in the strip.
-fn svg_is_drawable(bytes: &[u8]) -> bool {
-    const MISSING: [&str; 4] = ["style", "mask", "pattern", "filter"];
-    let text = String::from_utf8_lossy(bytes);
-    text.contains("<svg")
-        && !text.split('<').skip(1).any(|tag| {
-            let name = tag.split(|c: char| c.is_whitespace() || c == '>' || c == '/').next().unwrap_or("");
-            MISSING.contains(&name)
-        })
 }
 
 /// A `width` or `height` given as a plain length, not a percentage.
@@ -647,6 +647,8 @@ mod tests {
             svg("<style>rect{fill:red}</style><rect width='9' height='9'/>"),
             svg("").replace("viewBox", "data-x"),
             svg("<rect").replace("</svg>", ""),
+            svg("<rect width='9' height='9'/>").replace("viewBox", "width='1e30' height='1e-30' viewBox"),
+            svg("<g id='a'><use href='#a'/></g><rect width='9' height='9'/>"),
             bomb,
         ] {
             let head: String = cover.chars().take(90).collect();

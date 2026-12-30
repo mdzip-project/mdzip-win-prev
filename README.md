@@ -112,11 +112,11 @@ file name. Below 96 pixels the author and page count are left out.
 |-------|-----------------|
 | PNG, JPEG, GIF, BMP, TIFF | By Windows (WIC). A photo is turned upright by its EXIF orientation |
 | WebP, AVIF, HEIC | By Windows, where its codec for them is installed (Microsoft Store extensions); otherwise the page without the cover |
-| SVG | By Direct2D: shapes, gradients, clips and embedded images, but no text. One with a `<style>`, `<mask>`, `<pattern>` or `<filter>` element, which Direct2D can't draw, gives the page without the cover. Nothing outside the file is loaded |
+| SVG | By Direct2D: shapes, gradients, clips and embedded images, but no text. One with a `<style>`, `<mask>`, `<pattern>` or `<filter>` element, which Direct2D can't draw, gives the page without the cover, and so does one that would take too long to draw (shapes reused many times over, a huge path). Dashed lines are drawn solid. Nothing outside the file is loaded |
 
 A cover over 20 MB (SVG: 4 MB) or 100 megapixels is left out. An archive that
-is broken, over 128 MB, or that the preview refuses for its mode gets no
-thumbnail, and File Explorer shows the file type's icon; the reason goes to
+is broken, over 128 MB, has a `manifest.json` over 1 MB, or that the preview
+refuses for its mode gets no thumbnail, and File Explorer shows the file type's icon; the reason goes to
 `%TEMP%\mdz-win-prev.log`.
 
 Windows gives the provider the file as a stream, in a process of its own

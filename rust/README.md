@@ -20,7 +20,8 @@ classes and behaves the same way; the page script it runs is the same
 `src/thumbnail.rs` and `src/thumbnail_draw.rs` have no C# counterpart: the
 `.mdz` thumbnail provider, a third COM class (see
 [Thumbnails](../README.md#thumbnails)). It draws with Direct2D, DirectWrite and
-WIC, in software, and follows mdzip-linux-prev's `mdzip-thumbnailer`: change
+WIC, in software; `src/svg_check.rs` first checks that an SVG cover can be
+drawn, and soon. It follows mdzip-linux-prev's `mdzip-thumbnailer`: change
 the two together. `assets/mdz.ico` is MDZip Studio's `.mdz` file icon.
 
 The unit tests (`cargo test`) cover what `src/mdz.WinPrev.Tests` covers:

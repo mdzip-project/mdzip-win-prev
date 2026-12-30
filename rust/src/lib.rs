@@ -14,6 +14,7 @@ mod log;
 mod media_types;
 mod navigation;
 mod panel;
+mod svg_check;
 mod thumbnail;
 mod thumbnail_draw;
 mod ui_thread;

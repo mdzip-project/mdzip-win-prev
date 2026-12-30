@@ -24,7 +24,7 @@ fn main() {
         println!("cargo:rustc-link-arg=-l{lib}");
     }
     // No MinGW import library ships with Rust for these; ld reads the DLL.
-    for dll in ["combase.dll", "shlwapi.dll", "propsys.dll", "d2d1.dll", "dwrite.dll"] {
+    for dll in ["combase.dll", "shlwapi.dll", "propsys.dll", "d2d1.dll", "dwrite.dll", "xmllite.dll"] {
         println!("cargo:rustc-link-arg=-l:{dll}");
     }
     // ld takes a function that one of these DLLs only forwards to another DLL
