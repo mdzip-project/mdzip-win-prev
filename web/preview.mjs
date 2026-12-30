@@ -5,6 +5,7 @@
 import { MdzipWorkspaceView } from '@mdzip/editor';
 import { mdzipMermaidExtension } from '@mdzip/editor/mermaid';
 import { installLinkHint } from './link-hint.mjs';
+import { installWebImages, webImages } from './web-images.mjs';
 
 const config = JSON.parse(document.getElementById('mdz-preview-config').textContent);
 
@@ -104,7 +105,7 @@ function fail(message) {
 async function main() {
   const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
   const view = new MdzipWorkspaceView(document.getElementById('mdz-preview-host'), {
-    markdownExtensions: [mdzipMermaidExtension({ theme: 'auto', loadMermaid }), htmlImageLayout, relativeImages],
+    markdownExtensions: [mdzipMermaidExtension({ theme: 'auto', loadMermaid }), htmlImageLayout, webImages, relativeImages],
     controls: {
       preset: 'viewer',
       // Rendered (eye) and source (#) views, as in Studio; no split view in a pane.
@@ -148,4 +149,5 @@ async function main() {
 }
 
 installLinkHint();
+installWebImages(config.openInStudio, config.saveWebImages);
 main();

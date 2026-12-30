@@ -9,12 +9,12 @@
 
 use std::borrow::Cow;
 use std::io::Read;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use url::Url;
 
-use crate::{archive_check, html, media_types};
+use crate::{archive_check, html, media_types, studio};
 
 macro_rules! page_origin {
     () => {
@@ -40,6 +40,12 @@ const APP_HOST: &str = "app.mdzip.invalid";
 
 /// Where the page fetches the file from.
 pub const FILE_PATH: &str = "/file";
+
+/// The page moves here to have the previewed file opened in MDZip Studio.
+pub const OPEN_IN_STUDIO_URL: &str = concat!(app_origin!(), "/open-in-studio");
+
+/// The same, at the step that saves the file's web images in an .mdz.
+pub const SAVE_WEB_IMAGES_URL: &str = concat!(app_origin!(), "/save-web-images-in-studio");
 
 /// Larger .mdz files are not previewed: the whole file is read into memory.
 pub const MAX_MDZ_BYTES: u64 = 128 * 1024 * 1024;
@@ -141,6 +147,7 @@ fn ok<'a>(content_type: &'static str, body: Cow<'a, [u8]>) -> Response<'a> {
 #[derive(Debug)]
 pub struct PreviewContent {
     html: Vec<u8>,
+    source_path: Option<PathBuf>,
     document_path: String,
     document_url: String,
     file: Option<Vec<u8>>,
@@ -151,7 +158,17 @@ impl PreviewContent {
     fn new(html: String, document_path: &str, file: Option<Vec<u8>>, assets: Option<FolderAssetSource>) -> Self {
         let document_path = format!("/{}", document_path.trim_start_matches('/'));
         let document_url = format!("{ORIGIN}{}", escape_path(&document_path));
-        PreviewContent { html: html.into_bytes(), document_path, document_url, file, assets }
+        PreviewContent { html: html.into_bytes(), source_path: None, document_path, document_url, file, assets }
+    }
+
+    fn from_file(mut self, path: &Path) -> Self {
+        self.source_path = Some(path.to_owned());
+        self
+    }
+
+    /// The previewed file; none for a message.
+    pub fn source_path(&self) -> Option<&Path> {
+        self.source_path.as_deref()
     }
 
     /// The URL to navigate to.
@@ -170,7 +187,7 @@ impl PreviewContent {
         let (project, bytes) = archive_check::inspect(bytes)?;
         let file_name = file_name(path);
         let html = page(&file_stem(path), &file_name, project);
-        Ok(Self::new(html, "preview.html", Some(bytes), None))
+        Ok(Self::new(html, "preview.html", Some(bytes), None).from_file(path))
     }
 
     /// A plain Markdown file, with images read from its folder.
@@ -190,7 +207,7 @@ impl PreviewContent {
         // FolderAssetSource serves only image and media files.
         let (source, virtual_path) =
             FolderAssetSource::new(&full).ok_or_else(|| PreviewError::Failed("Path has no root.".to_owned()))?;
-        Ok(Self::new(html, &virtual_path, Some(bytes), Some(source)))
+        Ok(Self::new(html, &virtual_path, Some(bytes), Some(source)).from_file(&full))
     }
 
     /// Answers one request from the page, by URL text. Anything that isn't a
@@ -246,6 +263,7 @@ impl PreviewContent {
 }
 
 fn page(title: &str, file_name: &str, project: bool) -> String {
+    let studio = studio::program().is_some();
     html::shell(
         title,
         &format!("{APP_ORIGIN}/{PREVIEW_SCRIPT}"),
@@ -254,6 +272,8 @@ fn page(title: &str, file_name: &str, project: bool) -> String {
             "fileName": file_name,
             "project": project,
             "mermaid": format!("{APP_ORIGIN}/{MERMAID_SCRIPT}"),
+            "openInStudio": studio.then_some(OPEN_IN_STUDIO_URL),
+            "saveWebImages": studio.then_some(SAVE_WEB_IMAGES_URL),
         }),
     )
 }
