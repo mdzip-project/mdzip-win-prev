@@ -27,8 +27,16 @@ body { display: flex; flex-direction: column; }
   border: 1px dashed rgba(128, 128, 128, 0.7); border-radius: 4px;
   font-size: 0.9em; opacity: 0.85; overflow-wrap: anywhere;
 }
+#mdz-web-images-bar button.link {
+  width: auto; height: auto; margin: 0; border-radius: 2px; color: #0969da; text-align: left; text-decoration: underline;
+}
+#mdz-web-images-bar button.link:hover { background: transparent; text-decoration: none; }
+.${PLACEHOLDER}-left { float: left; margin-right: 8px; }
+.${PLACEHOLDER}-right { float: right; margin-left: 8px; }
+.${PLACEHOLDER}-center { display: block; width: fit-content; margin-left: auto; margin-right: auto; }
 body:has(.mdzip-theme-dark) #mdz-web-images-bar { color: #d4d4d4; background: #1b2b3a; border-bottom-color: #2f4a63; }
-body:has(.mdzip-theme-dark) #mdz-web-images-bar svg { color: #6cb6ff; }
+body:has(.mdzip-theme-dark) #mdz-web-images-bar svg,
+body:has(.mdzip-theme-dark) #mdz-web-images-bar button.link { color: #6cb6ff; }
 `;
 
 function isWebUrl(source) {
@@ -44,6 +52,7 @@ function isWebUrl(source) {
 
 let bar = null;
 let closed = false;
+let studioUrl = null;
 
 function createBar() {
   const element = document.createElement('div');
@@ -52,9 +61,14 @@ function createBar() {
   element.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.2"/>'
     + '<rect x="7.4" y="7" width="1.2" height="4.5" fill="currentColor"/><circle cx="8" cy="5" r="0.8" fill="currentColor"/></svg>'
     + '<span>Images from the web aren\'t shown in the preview, to protect your privacy. '
-    + 'Open this file in MDZip Studio to see them, or to download them and save them in an .mdz file.</span>'
-    + '<button type="button" title="Close" aria-label="Close">\u2715</button>';
-  element.querySelector('button').addEventListener('click', () => {
+    + '<button type="button" class="link">Open this file in MDZip Studio</button>'
+    + ' to see them, or to download them and save them in an .mdz file.</span>'
+    + '<button type="button" class="close" title="Close" aria-label="Close">\u2715</button>';
+  const open = element.querySelector('.link');
+  // The handler sees this address, cancels the move and starts Studio.
+  if (studioUrl) open.addEventListener('click', () => window.location.assign(studioUrl));
+  else open.replaceWith(open.textContent);
+  element.querySelector('.close').addEventListener('click', () => {
     closed = true;
     element.hidden = true;
   });
@@ -70,8 +84,12 @@ function updateBar() {
   if (bar) bar.hidden = !found;
 }
 
-/** Call once, before the view is made. */
-export function installWebImages() {
+/**
+ * Call once, before the view is made. `openInStudio`: the address that has
+ * the preview open the file in MDZip Studio, if it can.
+ */
+export function installWebImages(openInStudio) {
+  studioUrl = openInStudio ?? null;
   const style = document.createElement('style');
   style.textContent = STYLE;
   document.head.append(style);
@@ -88,7 +106,10 @@ export const webImages = {
       const source = img.getAttribute('src');
       if (!isWebUrl(source)) continue;
       const box = doc.createElement('span');
+      const align = img.getAttribute('align')?.trim().toLowerCase();
+      const side = align === 'middle' ? 'center' : align;
       box.className = PLACEHOLDER;
+      if (['left', 'right', 'center'].includes(side)) box.classList.add(`${PLACEHOLDER}-${side}`);
       box.textContent = img.getAttribute('alt')?.trim() || 'Image from the web';
       box.title = `Not shown: ${source.trim()}`;
       (img.closest('picture') ?? img).replaceWith(box);

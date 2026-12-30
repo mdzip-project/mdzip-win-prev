@@ -30,6 +30,7 @@ system's light or dark theme.
 - Images from the web are never loaded: that would tell their website the
   file was looked at. Each shows as a labeled box, and a bar at the top says
   to open the file in MDZip Studio to see them or save them in an `.mdz`.
+  In the Rust build, with Studio installed, that is a link that opens it there.
 
 ## Installation
 

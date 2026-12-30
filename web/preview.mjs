@@ -149,5 +149,5 @@ async function main() {
 }
 
 installLinkHint();
-installWebImages();
+installWebImages(config.openInStudio);
 main();

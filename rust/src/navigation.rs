@@ -2,7 +2,8 @@
 //!
 //! The preview shows its one page; the view moves between an archive's
 //! documents within it. A link the user clicks to a web page or an email
-//! address opens outside the preview; anything else (other files, other
+//! address opens outside the preview, and the page's own link opens the
+//! previewed file in MDZip Studio; anything else (other files, other
 //! schemes, navigation the page starts itself) is blocked.
 
 use url::Url;
@@ -15,6 +16,8 @@ pub enum Decision {
     Allow,
     /// Cancel it and open the link in the user's default browser or mail app.
     OpenExternally,
+    /// Cancel it and open the previewed file in MDZip Studio.
+    OpenInStudio,
     /// Cancel it.
     Block,
 }
@@ -27,6 +30,10 @@ pub fn decide(url: Option<&Url>, is_document: bool, is_user_initiated: bool) -> 
     }
     if !is_user_initiated {
         return Decision::Block;
+    }
+    // A document could link here too: all it can do is open its own file.
+    if url.as_str() == content::OPEN_IN_STUDIO_URL {
+        return Decision::OpenInStudio;
     }
     if matches!(url.scheme(), "http" | "https" | "mailto") && !content::is_own_origin(url) {
         Decision::OpenExternally
@@ -45,6 +52,9 @@ mod tests {
             ("https://preview.mdzip.invalid/index.md", true, false, Decision::Allow),
             ("https://preview.mdzip.invalid/other.md", false, true, Decision::Block),
             ("https://app.mdzip.invalid/file", false, true, Decision::Block),
+            ("https://app.mdzip.invalid/open-in-studio", false, true, Decision::OpenInStudio),
+            ("https://app.mdzip.invalid/open-in-studio", false, false, Decision::Block),
+            ("https://app.mdzip.invalid/open-in-studio?file=C:/other.md", false, true, Decision::Block),
             ("https://mdzip.org/", false, true, Decision::OpenExternally),
             ("mailto:someone@example.com", false, true, Decision::OpenExternally),
             ("https://mdzip.org/", false, false, Decision::Block),

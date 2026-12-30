@@ -35,7 +35,7 @@ use windows::core::{BOOL, HSTRING, Interface, PWSTR, w};
 use crate::content::PreviewContent;
 use crate::log::log;
 use crate::navigation::{self, Decision};
-use crate::{module_instance, ui_thread, webview_host};
+use crate::{module_instance, studio, ui_thread, webview_host};
 
 /// The context menu entries kept; everything else (reload, inspect, save as...) goes.
 const MENU_ITEMS_KEPT: [&str; 4] = ["copy", "selectAll", "copyImage", "copyLinkLocation"];
@@ -349,6 +349,13 @@ impl Panel {
                         if decision == Decision::OpenExternally {
                             if let Some(url) = &url {
                                 open_externally(url);
+                            }
+                        }
+                        if decision == Decision::OpenInStudio {
+                            if let Some(panel) = weak.upgrade() {
+                                if let Some(file) = panel.content.borrow().as_ref().and_then(|c| c.source_path()) {
+                                    studio::open(file);
+                                }
                             }
                         }
                     }
