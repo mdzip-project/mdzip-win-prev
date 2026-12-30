@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Unregisters the MDZip File Explorer preview handlers installed by install.ps1.
+    Unregisters the MDZip File Explorer preview handlers and thumbnail provider installed by install.ps1.
 
 .DESCRIPTION
     Removes the .mdz and Markdown registrations, and puts back the Markdown
@@ -22,10 +22,12 @@ $ErrorActionPreference = 'Stop'
 
 $MDZ_CLSID      = '{CA7A244F-7A83-4B5E-9D7A-9F13EF5E8B3A}'
 $MD_CLSID       = '{5B4B0C7E-2B53-4E43-9C3E-3F7C1A6D2E91}'
+$THUMB_CLSID    = '{BCF97231-E9B4-4860-8093-C871C0F4CB6D}'
 # Every Markdown extension install.ps1 registers (it also took .md and
 # .markdown before it took the others).
 $MD_EXTENSIONS  = @('.md', '.markdown', '.mdown', '.mkdn', '.mkd', '.mdwn', '.mdtxt', '.mdtext')
 $PREVIEW_IID    = '{8895b1c6-b41f-4c1c-a562-0d564250836f}'
+$THUMB_IID      = '{e357fccd-a995-4576-b01f-234630154e96}'
 $DEFAULT_PROGID = 'MDZip.Document'
 
 $hive    = if ($CurrentUser) { 'HKEY_CURRENT_USER' } else { 'HKEY_LOCAL_MACHINE' }
@@ -67,10 +69,16 @@ foreach ($clsid in $MDZ_CLSID, $MD_CLSID) {
 
 # .mdz
 Remove-KeyIfOurs "$classes\.mdz\ShellEx\$PREVIEW_IID" @($MDZ_CLSID)
+Remove-KeyIfOurs "$classes\.mdz\ShellEx\$THUMB_IID" @($THUMB_CLSID)
 if (-not $CurrentUser) {
     $progId = Get-Default "$classes\.mdz"
     if ([string]::IsNullOrWhiteSpace($progId)) { $progId = $DEFAULT_PROGID }
     Remove-KeyIfOurs "$classes\$progId\ShellEx\$PREVIEW_IID" @($MDZ_CLSID)
+    Remove-KeyIfOurs "$classes\$progId\ShellEx\$THUMB_IID" @($THUMB_CLSID)
+    $ours = "$classes\$DEFAULT_PROGID"
+    if ((Get-ItemProperty -Path $ours -Name 'TypeOverlay' -ErrorAction SilentlyContinue) -and $PSCmdlet.ShouldProcess($ours, 'Remove TypeOverlay')) {
+        Remove-ItemProperty -Path $ours -Name 'TypeOverlay'
+    }
     $icon = Get-Default "$classes\$progId\DefaultIcon"
     if ($icon -like '*mdz.WinPrev*' -or $icon -like '*mdzip-mark*') { Remove-Key "$classes\$progId\DefaultIcon" }
 }
@@ -79,7 +87,8 @@ if (-not $CurrentUser) {
 foreach ($ext in $MD_EXTENSIONS) {
     $shellExKey = "$classes\$ext\ShellEx\$PREVIEW_IID"
     if ((Get-Default $shellExKey) -ne $MD_CLSID) { continue }
-    $previous = (Get-ItemProperty -Path $backup -Name $ext -ErrorAction SilentlyContinue).$ext
+    $saved = Get-ItemProperty -Path $backup -Name $ext -ErrorAction SilentlyContinue
+    $previous = if ($saved) { $saved.$ext } else { $null }
     if ($previous) {
         if ($PSCmdlet.ShouldProcess($shellExKey, "Restore $previous")) {
             Set-ItemProperty -Path $shellExKey -Name '(Default)' -Value $previous
@@ -105,6 +114,7 @@ if ($CurrentUser) {
 # COM classes and AppID
 Remove-Key "$classes\CLSID\$MDZ_CLSID"
 Remove-Key "$classes\CLSID\$MD_CLSID"
+Remove-Key "$classes\CLSID\$THUMB_CLSID"
 # Our own AppIDs, one per class (per-user installs use Windows' preview-host AppID, which stays)
 Remove-Key "$classes\AppID\$MDZ_CLSID"
 Remove-Key "$classes\AppID\$MD_CLSID"

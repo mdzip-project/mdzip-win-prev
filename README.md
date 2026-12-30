@@ -23,6 +23,8 @@ system's light or dark theme.
 - A manifest `mode` the spec doesn't define (including wrong casing such as
   `"PROJECT"`) shows a message instead: the spec forbids falling back to
   document mode.
+- The Rust build also gives `.mdz` files **thumbnails** (see
+  [Thumbnails](#thumbnails)).
 - A plain Markdown file's relative images (`pics/a.png`, `../shared/b.png`)
   are shown from its folder.
 
@@ -91,6 +93,34 @@ WebView2 keeps its profile in `%LOCALAPPDATA%\MDZip\PreviewHandler\WebView2`
 never next to the DLL. The handler itself writes no registry keys. If the
 WebView2 runtime is missing (some Windows 10 PCs) the pane shows a plain message
 saying so.
+
+## Thumbnails
+
+The Rust build (`mdz_win_prev.dll`) has a thumbnail provider for `.mdz`, a COM
+class of its own: CLSID `{BCF97231-E9B4-4860-8093-C871C0F4CB6D}`, registered
+under `.mdz`'s `ShellEx\{e357fccd-a995-4576-b01f-234630154e96}`. Markdown files
+get none, and neither does the .NET build.
+
+A thumbnail matches the one [mdzip-linux-prev](https://github.com/mdzip-project/mdzip-linux-prev)
+draws: a page with the document's title and author (for a project, also how
+many pages it has) and MDZip's file icon in a corner. When the manifest names a
+`cover`, it fills the page, with the title in a strip along the bottom. The
+title is the manifest's, else the entry point's first `#` heading, else the
+file name. Below 96 pixels the author and page count are left out.
+
+| Cover | How it is drawn |
+|-------|-----------------|
+| PNG, JPEG, GIF, BMP, TIFF | By Windows (WIC). A photo is turned upright by its EXIF orientation |
+| WebP, AVIF, HEIC | By Windows, where its codec for them is installed (Microsoft Store extensions); otherwise the page without the cover |
+| SVG | By Direct2D: shapes, gradients, clips and embedded images, but no text. One with a `<style>`, `<mask>`, `<pattern>` or `<filter>` element, which Direct2D can't draw, gives the page without the cover. Nothing outside the file is loaded |
+
+A cover over 20 MB (SVG: 4 MB) or 100 megapixels is left out. An archive that
+is broken, over 128 MB, or that the preview refuses for its mode gets no
+thumbnail, and File Explorer shows the file type's icon; the reason goes to
+`%TEMP%\mdz-win-prev.log`.
+
+Windows gives the provider the file as a stream, in a process of its own
+(`dllhost.exe`); the archive is read in memory and nothing is extracted.
 
 ## Requirements
 
@@ -164,7 +194,8 @@ The script:
 2. Adds the preview handler to the `.mdz` file extension shell extension keys.
 3. Adds the handler to the Windows Preview Handler list.
 4. Registers a shell icon for the active `.mdz` ProgID.
-5. Notifies the shell of the change.
+5. With the Rust build, registers the `.mdz` thumbnail provider.
+6. Notifies the shell of the change.
 
 You may need to restart Windows Explorer (`taskkill /f /im explorer.exe && start explorer`) for the change to take effect.
 

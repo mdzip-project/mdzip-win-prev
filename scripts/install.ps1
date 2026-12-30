@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
-    Registers the MDZip File Explorer preview handlers: .mdz, and optionally Markdown (.md and the like).
+    Registers the MDZip File Explorer preview handlers (.mdz, and optionally Markdown: .md and the like)
+    and, with the Rust build, .mdz thumbnails.
 
 .DESCRIPTION
     Writes the registry entries the Windows Shell needs to load the handler as a
@@ -12,6 +13,14 @@
       .mdz                CLSID {CA7A244F-7A83-4B5E-9D7A-9F13EF5E8B3A}  (MdzPreviewHandler)
       .md, .markdown, .mdown, .mkdn, .mkd, .mdwn, .mdtxt, .mdtext
                           CLSID {5B4B0C7E-2B53-4E43-9C3E-3F7C1A6D2E91}  (MarkdownPreviewHandler)
+
+    The Rust build also has a thumbnail provider for .mdz, registered with it
+    (the .NET build has none, and leaves one already registered alone):
+
+      .mdz                CLSID {BCF97231-E9B4-4860-8093-C871C0F4CB6D}  (ThumbnailProvider)
+
+    It needs no AppID: Windows runs thumbnail providers in its own surrogate,
+    dllhost.exe.
 
     Machine-wide, each class has an AppID of its own, equal to its CLSID, so each
     runs in a prevhost.exe of its own. They can't share one: "prevhost.exe {AppID}"
@@ -81,10 +90,13 @@ $ErrorActionPreference = 'Stop'
 
 $MDZ_CLSID      = '{CA7A244F-7A83-4B5E-9D7A-9F13EF5E8B3A}'
 $MD_CLSID       = '{5B4B0C7E-2B53-4E43-9C3E-3F7C1A6D2E91}'
+$THUMB_CLSID    = '{BCF97231-E9B4-4860-8093-C871C0F4CB6D}'
 $SHARED_APPID   = '{6d2b5079-2f0b-48dd-ab7f-97cec514d30b}'  # Windows' preview host, for -CurrentUser
 $PREVIEW_IID    = '{8895b1c6-b41f-4c1c-a562-0d564250836f}'
+$THUMB_IID      = '{e357fccd-a995-4576-b01f-234630154e96}'
 $MDZ_NAME       = 'MDZip Preview Handler'
 $MD_NAME        = 'MDZip Markdown Preview Handler'
+$THUMB_NAME     = 'MDZip Thumbnail Provider'
 $DEFAULT_PROGID = 'MDZip.Document'
 # The Markdown extensions PowerToys' Markdown previewer handles, so turning
 # that off for ours leaves none of them without a preview.
@@ -204,6 +216,29 @@ if ($PSCmdlet.ShouldProcess("$classes\.mdz", 'Register preview handler')) {
         if (-not (Test-Path $progIdKey)) { Set-Default $progIdKey 'MDZip Document' }
         if ($progId -eq $DEFAULT_PROGID) { Set-Default "$progIdKey\DefaultIcon" $IconPath }
         Set-Default "$progIdKey\ShellEx\$PREVIEW_IID" $MDZ_CLSID
+    }
+}
+
+# ---------------------------------------------------------------------------
+# .mdz thumbnails (Rust build only)
+# ---------------------------------------------------------------------------
+
+if ($isRustDll) {
+    Write-Host "Registering $THUMB_CLSID ($THUMB_NAME)..."
+    $clsidKey = "$classes\CLSID\$THUMB_CLSID"
+    if ($PSCmdlet.ShouldProcess($clsidKey, 'Register COM class')) {
+        Set-Default $clsidKey $THUMB_NAME
+        Set-Default "$clsidKey\InprocServer32" $DllPath
+        Set-ItemProperty -Path "$clsidKey\InprocServer32" -Name 'ThreadingModel' -Value 'Apartment'
+    }
+    if ($PSCmdlet.ShouldProcess("$classes\.mdz", 'Register thumbnail provider')) {
+        Set-Default "$classes\.mdz\ShellEx\$THUMB_IID" $THUMB_CLSID
+        # As for the preview, also on the .mdz ProgID.
+        if (-not $CurrentUser) {
+            Set-Default "$progIdKey\ShellEx\$THUMB_IID" $THUMB_CLSID
+            # Empty: no icon of the default app stamped over the thumbnail's own.
+            if ($progId -eq $DEFAULT_PROGID) { Set-ItemProperty -Path $progIdKey -Name 'TypeOverlay' -Value '' }
+        }
     }
 }
 

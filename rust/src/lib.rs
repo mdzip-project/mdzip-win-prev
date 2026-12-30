@@ -1,6 +1,7 @@
-//! MDZip's File Explorer preview handler as one native DLL: a port of the C#
-//! handler in `src/mdz.WinPrev` that needs no .NET runtime. It registers as
-//! the same two COM classes (see `scripts/install.ps1 -Rust`).
+//! MDZip's File Explorer previews and thumbnails as one native DLL. The
+//! preview handler is a port of the C# one in `src/mdz.WinPrev` that needs no
+//! .NET runtime, and registers as the same two COM classes; the `.mdz`
+//! thumbnail provider is a third (see `scripts/install.ps1 -Rust`).
 
 #![cfg(windows)]
 
@@ -13,6 +14,8 @@ mod log;
 mod media_types;
 mod navigation;
 mod panel;
+mod thumbnail;
+mod thumbnail_draw;
 mod ui_thread;
 mod webview_host;
 
@@ -38,17 +41,22 @@ pub(crate) fn module_instance() -> HINSTANCE {
     module.into()
 }
 
-/// COM's entry point: the class factory for one of the two handlers.
+/// COM's entry point: the class factory for one of the two preview handlers,
+/// or for the thumbnail provider.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn DllGetClassObject(rclsid: *const GUID, riid: *const GUID, ppv: *mut *mut c_void) -> HRESULT {
     if ppv.is_null() || rclsid.is_null() || riid.is_null() {
         return E_POINTER;
     }
     unsafe { *ppv = std::ptr::null_mut() };
-    let Some(kind) = handler::Kind::from_clsid(unsafe { &*rclsid }) else {
+    let clsid = unsafe { &*rclsid };
+    let factory: IClassFactory = if *clsid == thumbnail::THUMBNAIL_CLSID {
+        thumbnail::Factory.into()
+    } else if let Some(kind) = handler::Kind::from_clsid(clsid) {
+        handler::Factory(kind).into()
+    } else {
         return CLASS_E_CLASSNOTAVAILABLE;
     };
-    let factory: IClassFactory = handler::Factory(kind).into();
     unsafe { factory.query(riid, ppv) }
 }
 
