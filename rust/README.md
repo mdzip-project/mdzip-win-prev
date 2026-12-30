@@ -17,8 +17,16 @@ classes and behaves the same way; the page script it runs is the same
 | `MdzArchiveCheck.cs` | `src/archive_check.rs` ([`mdzip-core`](https://crates.io/crates/mdzip-core) for Rust) |
 | `HtmlDocument.cs`, `Log.cs` | `src/html.rs`, `src/log.rs` |
 
+`src/thumbnail.rs` and `src/thumbnail_draw.rs` have no C# counterpart: the
+`.mdz` thumbnail provider, a third COM class (see
+[Thumbnails](../README.md#thumbnails)). It draws with Direct2D, DirectWrite and
+WIC, in software; `src/svg_check.rs` first checks that an SVG cover can be
+drawn, and soon. It follows mdzip-linux-prev's `mdzip-thumbnailer`: change
+the two together. `assets/mdz.ico` is MDZip Studio's `.mdz` file icon.
+
 The unit tests (`cargo test`) cover what `src/mdz.WinPrev.Tests` covers:
-request routing, the CSP, navigation and the archive checks.
+request routing, the CSP, navigation and the archive checks. They also cover
+the thumbnails, down to the drawn pixels.
 
 ## Building
 
@@ -44,7 +52,10 @@ things make that work:
   dlltool needs a GNU assembler that Rust's MinGW toolchain doesn't ship. The
   copy declares the functions without a library, and [`build.rs`](build.rs)
   names the libraries this DLL uses. A new Windows API from a DLL not in that
-  list fails to link with "undefined reference": add its library there.
+  list fails to link with "undefined reference": add its library there. So
+  does a function that a listed DLL only forwards to another one
+  (`SHCreateStreamOnFileEx`, say): `build.rs` turns off ld's auto-import, which
+  would link it but abort the process when it loads.
 
 With Visual Studio's C++ build tools installed, the MSVC toolchain works as
 well (`cargo +stable-x86_64-pc-windows-msvc build --release`); the vendored
@@ -74,8 +85,9 @@ From an elevated PowerShell, as for the .NET build (see the main
 `rust\target\release\mdz_win_prev.dll`; `-DllPath` names another. It writes the
 same keys as for the .NET build (same CLSIDs, AppIDs, `DllSurrogate =
 Prevhost.exe`), so it replaces that registration, and `uninstall.ps1` removes
-either. End `prevhost.exe` (or close Explorer windows) afterwards: a running
-one keeps the DLL it loaded.
+either. It also registers the thumbnail provider. Afterwards end the processes
+that loaded an older DLL, `prevhost.exe` and thumbnails' `dllhost.exe`:
+`taskkill /F /FI "MODULES eq mdz_win_prev.dll"`.
 
 ## Testing
 
@@ -86,7 +98,12 @@ dotnet build tools/PreviewHarness -c Release -o <dir>
 cargo run --release --example coldstart -- <handler.dll> <file>   # from rust\, after build.ps1's PATH
 ```
 
-`coldstart` times one cold preview in a fresh native process, for either
+```powershell
+cargo run --release --example thumbnail -- <mdz_win_prev.dll> <file.mdz> <out folder> 48 96 256
+```
+
+`thumbnail` writes the thumbnails the DLL gives for a file as PNGs, with
+nothing registered. `coldstart` times one cold preview in a fresh native process, for either
 build's DLL. The log is `%TEMP%\mdz-win-prev.log`; the Rust build's lines say
 `[rust]`.
 
