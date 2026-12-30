@@ -351,10 +351,10 @@ impl Panel {
                                 open_externally(url);
                             }
                         }
-                        if decision == Decision::OpenInStudio {
+                        if matches!(decision, Decision::OpenInStudio | Decision::SaveWebImagesInStudio) {
                             if let Some(panel) = weak.upgrade() {
                                 if let Some(file) = panel.content.borrow().as_ref().and_then(|c| c.source_path()) {
-                                    studio::open(file);
+                                    studio::open(file, decision == Decision::SaveWebImagesInStudio);
                                 }
                             }
                         }

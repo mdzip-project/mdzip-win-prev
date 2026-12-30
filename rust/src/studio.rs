@@ -1,5 +1,6 @@
-//! Opening the previewed file in MDZip Studio, from the page's link to it.
+//! Opening the previewed file in MDZip Studio, from the page's links to it.
 
+use std::ffi::OsString;
 use std::path::Path;
 
 use windows::Win32::System::Registry::{HKEY_CLASSES_ROOT, RRF_RT_REG_SZ, RegGetValueW};
@@ -39,24 +40,38 @@ fn program_of(command: &str) -> Option<String> {
 }
 
 /// Opens `file` in Studio, whatever program its type usually opens with.
-pub fn open(file: &Path) {
+/// `save_web_images`: at its offer to save the file's web images in an .mdz
+/// (a Studio that doesn't know the option just opens the file).
+pub fn open(file: &Path, save_web_images: bool) {
     let Some(program) = program() else {
         log!("Open in Studio: MDZip Studio isn't installed");
         return;
     };
-    // A Windows path can't hold a quote, so it can't end the argument early.
-    let mut argument = std::ffi::OsString::from("\"");
-    argument.push(file);
-    argument.push("\"");
+    let argument = arguments(file, save_web_images);
     let result = unsafe {
         ShellExecuteW(None, w!("open"), &HSTRING::from(program), &HSTRING::from(argument.as_os_str()), None, SW_SHOWNORMAL)
     };
     log!("Open in Studio: {}", if result.0 as isize > 32 { "started" } else { "failed" });
 }
 
+fn arguments(file: &Path, save_web_images: bool) -> OsString {
+    // A Windows path can't hold a quote, so it can't end the argument early.
+    let mut line = OsString::from(if save_web_images { "--save-web-images \"" } else { "\"" });
+    line.push(file);
+    line.push("\"");
+    line
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quotes_the_file() {
+        let file = Path::new(r"C:\My notes\a & b.md");
+        assert_eq!(arguments(file, false), r#""C:\My notes\a & b.md""#);
+        assert_eq!(arguments(file, true), r#"--save-web-images "C:\My notes\a & b.md""#);
+    }
 
     #[test]
     fn reads_the_program_from_an_open_command() {

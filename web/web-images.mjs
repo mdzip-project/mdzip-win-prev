@@ -52,7 +52,7 @@ function isWebUrl(source) {
 
 let bar = null;
 let closed = false;
-let studioUrl = null;
+let studio = null;
 
 function createBar() {
   const element = document.createElement('div');
@@ -61,13 +61,18 @@ function createBar() {
   element.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.2"/>'
     + '<rect x="7.4" y="7" width="1.2" height="4.5" fill="currentColor"/><circle cx="8" cy="5" r="0.8" fill="currentColor"/></svg>'
     + '<span>Images from the web aren\'t shown in the preview, to protect your privacy. '
-    + '<button type="button" class="link">Open this file in MDZip Studio</button>'
-    + ' to see them, or to download them and save them in an .mdz file.</span>'
+    + '<button type="button" class="link">Open in MDZip Studio</button> to see them, or '
+    + '<button type="button" class="link">save them in an .mdz file</button>.</span>'
     + '<button type="button" class="close" title="Close" aria-label="Close">\u2715</button>';
-  const open = element.querySelector('.link');
-  // The handler sees this address, cancels the move and starts Studio.
-  if (studioUrl) open.addEventListener('click', () => window.location.assign(studioUrl));
-  else open.replaceWith(open.textContent);
+  const [open, save] = element.querySelectorAll('.link');
+  if (studio) {
+    // The handler sees these addresses, cancels the move and starts Studio.
+    open.addEventListener('click', () => window.location.assign(studio.open));
+    save.addEventListener('click', () => window.location.assign(studio.saveWebImages));
+  } else {
+    open.replaceWith(open.textContent);
+    save.replaceWith(save.textContent);
+  }
   element.querySelector('.close').addEventListener('click', () => {
     closed = true;
     element.hidden = true;
@@ -85,11 +90,12 @@ function updateBar() {
 }
 
 /**
- * Call once, before the view is made. `openInStudio`: the address that has
- * the preview open the file in MDZip Studio, if it can.
+ * Call once, before the view is made. The addresses have the preview open the
+ * file in MDZip Studio, the second one at saving its web images; leave them
+ * out where it can't.
  */
-export function installWebImages(openInStudio) {
-  studioUrl = openInStudio ?? null;
+export function installWebImages(open, saveWebImages) {
+  studio = open && saveWebImages ? { open, saveWebImages } : null;
   const style = document.createElement('style');
   style.textContent = STYLE;
   document.head.append(style);

@@ -44,6 +44,9 @@ pub const FILE_PATH: &str = "/file";
 /// The page moves here to have the previewed file opened in MDZip Studio.
 pub const OPEN_IN_STUDIO_URL: &str = concat!(app_origin!(), "/open-in-studio");
 
+/// The same, at the step that saves the file's web images in an .mdz.
+pub const SAVE_WEB_IMAGES_URL: &str = concat!(app_origin!(), "/save-web-images-in-studio");
+
 /// Larger .mdz files are not previewed: the whole file is read into memory.
 pub const MAX_MDZ_BYTES: u64 = 128 * 1024 * 1024;
 
@@ -260,6 +263,7 @@ impl PreviewContent {
 }
 
 fn page(title: &str, file_name: &str, project: bool) -> String {
+    let studio = studio::program().is_some();
     html::shell(
         title,
         &format!("{APP_ORIGIN}/{PREVIEW_SCRIPT}"),
@@ -268,7 +272,8 @@ fn page(title: &str, file_name: &str, project: bool) -> String {
             "fileName": file_name,
             "project": project,
             "mermaid": format!("{APP_ORIGIN}/{MERMAID_SCRIPT}"),
-            "openInStudio": studio::program().map(|_| OPEN_IN_STUDIO_URL),
+            "openInStudio": studio.then_some(OPEN_IN_STUDIO_URL),
+            "saveWebImages": studio.then_some(SAVE_WEB_IMAGES_URL),
         }),
     )
 }
