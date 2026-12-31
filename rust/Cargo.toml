@@ -1,3 +1,8 @@
+# The preview and thumbnails, and the search filter in a DLL of its own.
+[workspace]
+members = ["search"]
+default-members = [".", "search"]
+
 [package]
 name = "mdz-win-prev"
 version = "1.1.0"

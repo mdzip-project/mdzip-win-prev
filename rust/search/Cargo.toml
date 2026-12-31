@@ -1,0 +1,31 @@
+[package]
+name = "mdz-win-search"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Windows Search filter for .mdz: finds an archive by the words in its documents."
+license = "MIT"
+publish = false
+
+[lib]
+name = "mdz_win_search"
+crate-type = ["cdylib"]
+
+[dependencies]
+mdzip-core = "0.1"
+serde_json = "1"
+windows-core = "0.62"
+
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_Storage_IndexServer",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+]
+
+[dev-dependencies.windows]
+version = "0.62"
+features = ["Win32_System_LibraryLoader", "Win32_UI_Shell"]
