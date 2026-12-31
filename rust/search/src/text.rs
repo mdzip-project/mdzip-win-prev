@@ -3,6 +3,9 @@
 //! AGENTS.md, which explain the format, would make every archive match the
 //! same words, so they're left out.
 
+use std::collections::HashSet;
+use std::hash::{BuildHasher, RandomState};
+
 use mdzip_core::{MdzArchive, is_support_file};
 use serde_json::Value;
 
@@ -16,6 +19,12 @@ const MAX_DOCUMENT: u64 = 16 * 1024 * 1024;
 const MAX_TOTAL: usize = 64 * 1024 * 1024;
 /// An archive with a longer manifest is refused.
 const MAX_MANIFEST: u64 = 1024 * 1024;
+
+/// Windows stops reading at four characters for each byte of the file, its
+/// `MaxGrowFactor`. Text that compresses well has more; this stays below it.
+const CHARS_PER_10_BYTES: usize = 38;
+/// Remembering more words than this would take too much memory.
+const MAX_WORDS: usize = 1_000_000;
 
 pub struct Source {
     archive: MdzArchive,
@@ -33,7 +42,10 @@ impl Source {
     }
 
     pub fn parts(&self) -> Parts {
-        Parts { next: 0, given: 0 }
+        let size = |path: &String| self.archive.entry_info(path).map_or(0, |e| e.size as usize);
+        let text: usize = self.documents.iter().map(size).sum();
+        let room = self.archive.as_bytes().len() / 10 * CHARS_PER_10_BYTES;
+        Parts { next: 0, given: 0, squeeze: (text > room).then(|| Squeeze::new(room)) }
     }
 }
 
@@ -42,6 +54,7 @@ impl Source {
 pub struct Parts {
     next: usize,
     given: usize,
+    squeeze: Option<Squeeze>,
 }
 
 impl Parts {
@@ -57,12 +70,77 @@ impl Parts {
                 0 => source.archive.manifest().map(|m| about(|name| m.get(name))),
                 _ => document(&source.archive, &source.documents[at - 1]),
             };
+            let text = match &mut self.squeeze {
+                Some(squeeze) => text.map(|t| squeeze.fit(t)),
+                None => text,
+            };
             if let Some(text) = text.filter(|t| !t.trim().is_empty()) {
                 self.given += text.len();
                 return Some(text);
             }
         }
     }
+}
+
+/// Fits an archive's text into the room Windows has for it: three quarters of
+/// it whole, and from then on only words that haven't come up before. Every
+/// word can then be found, though not a phrase near the end.
+struct Squeeze {
+    whole: usize,
+    rest: usize,
+    seen: HashSet<u64>,
+    hasher: RandomState,
+}
+
+impl Squeeze {
+    fn new(room: usize) -> Self {
+        let whole = room / 4 * 3;
+        Squeeze { whole, rest: room - whole, seen: HashSet::new(), hasher: RandomState::new() }
+    }
+
+    fn fit(&mut self, text: String) -> String {
+        let end = self.whole_until(&text);
+        let mut out = text[..end].to_owned();
+        for word in words(&text[..end]) {
+            self.is_new(word);
+        }
+        for word in words(&text[end..]) {
+            let length = word.encode_utf16().count() + 1;
+            if length <= self.rest && self.is_new(word) {
+                self.rest -= length;
+                out.push(' ');
+                out.push_str(word);
+            }
+        }
+        out
+    }
+
+    /// How much of `text` goes whole, ending between two words.
+    fn whole_until(&mut self, text: &str) -> usize {
+        let mut used = 0;
+        let mut end = 0;
+        for (at, c) in text.char_indices() {
+            used += c.len_utf16();
+            if used > self.whole {
+                self.whole = 0;
+                return end;
+            }
+            if c.is_whitespace() {
+                end = at;
+            }
+        }
+        self.whole -= used;
+        text.len()
+    }
+
+    fn is_new(&mut self, word: &str) -> bool {
+        let hash = self.hasher.hash_one(word.to_lowercase());
+        if self.seen.len() >= MAX_WORDS { !self.seen.contains(&hash) } else { self.seen.insert(hash) }
+    }
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| !w.is_empty())
 }
 
 fn about<'a>(field: impl Fn(&str) -> Option<&'a Value>) -> String {
@@ -222,6 +300,23 @@ pub mod tests {
         let source = Source::open(test_zip::build(&[("a.md", &long), ("b.md", b"short")], None)).unwrap();
         assert_eq!(source.archive.mode(), Mode::Document);
         assert_eq!(source.parts().next(&source).as_deref(), Some("short"));
+    }
+
+    #[test]
+    fn text_past_what_windows_takes_gives_each_new_word_once() {
+        let mut squeeze = Squeeze::new(40);
+        assert_eq!(squeeze.fit("tide gull ".repeat(2)), "tide gull tide gull ");
+        assert_eq!(squeeze.fit("sail tide mast, Tide mast зима".into()), "sail tide mast зима");
+        assert_eq!(squeeze.fit("tide gull".into()), "");
+        // No room for it.
+        assert_eq!(squeeze.fit("lighthouse".into()), "");
+    }
+
+    #[test]
+    fn only_an_archive_with_too_much_text_is_squeezed() {
+        // Stored, not compressed, so its text is no longer than the file.
+        let stored = Source::open(test_zip::build(&[("index.md", "tide ".repeat(500).as_bytes())], None)).unwrap();
+        assert!(stored.parts().squeeze.is_none());
     }
 
     #[test]

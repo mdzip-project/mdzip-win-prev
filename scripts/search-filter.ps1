@@ -3,9 +3,11 @@
     Installs, removes or shows the Windows Search filter for .mdz, for testing.
 
 .DESCRIPTION
-    Copies rust\target\release\mdz_win_search.dll to Program Files and registers
-    it for everyone (HKLM): Windows runs filters in a process that can't see one
-    user's settings. Install and Uninstall need an elevated PowerShell.
+    Copies rust\target\release\mdz_win_search.dll beside the previews in an
+    all-users install of MDZip Studio (or to -Folder) and registers it for
+    everyone (HKLM): Windows runs filters in a process that can't see one user's
+    settings. Install and Uninstall need an elevated PowerShell. Uninstall
+    removes only that DLL and its registration.
 
     -RestartSearch restarts the Windows Search service. Windows then indexes the
     .mdz files it already knew again; without it, that waits for the next restart.
@@ -19,6 +21,7 @@
 param(
     [ValidateSet('Install', 'Uninstall', 'Status')][string]$Action = 'Status',
     [string]$Dll = "$PSScriptRoot\..\rust\target\release\mdz_win_search.dll",
+    [string]$Folder = "$env:ProgramFiles\MDZip Studio\resources\preview-handler",
     [switch]$RestartSearch
 )
 $ErrorActionPreference = 'Stop'
@@ -30,7 +33,6 @@ $handler = '{A3D5E1C2-6B7F-4E08-8C19-5F20B4D7E63A}'
 $filterInterface = '{89BCB740-6119-101A-BCB7-00DD010655AF}'
 $classes = 'HKLM:\Software\Classes'
 $type = "$classes\.mdz\PersistentHandler"
-$folder = "$env:ProgramFiles\MDZip Search Filter"
 
 function Get-Default($key) { if (Test-Path -LiteralPath $key) { (Get-Item -LiteralPath $key).GetValue('') } }
 function Set-Default($key, $value) {
@@ -38,15 +40,21 @@ function Set-Default($key, $value) {
     if (-not (Test-Path -LiteralPath $key)) { New-Item -Path $key -Force | Out-Null }
     Set-Item -LiteralPath $key -Value $value
 }
-function Stop-FilterHost {
-    # The filter host may have the DLL loaded. Windows starts another when it needs one.
-    Get-Process SearchFilterHost -ErrorAction SilentlyContinue |
-        Where-Object { $_.Modules.FileName -contains "$folder\mdz_win_search.dll" } | Stop-Process -Force
+function Remove-Dll($path) {
+    # Windows Search may have it loaded. Ending that process makes Windows stop
+    # using the filter, so a DLL in use is renamed instead, which Windows
+    # allows, and deleted by a later run.
+    Get-ChildItem -LiteralPath (Split-Path $path) -Filter 'mdz_win_search.*.old' -ErrorAction SilentlyContinue |
+        Remove-Item -ErrorAction SilentlyContinue
+    if (-not (Test-Path -LiteralPath $path)) { return }
+    try { Remove-Item -LiteralPath $path }
+    catch { Rename-Item -LiteralPath $path -NewName "mdz_win_search.$([guid]::NewGuid().ToString('N')).old" }
 }
 
 $current = Get-Default $type
+$installed = Get-Default "$classes\CLSID\$filter\InprocServer32"
 if ($Action -eq 'Status') {
-    if ($current -eq $handler) { "Installed: $(Get-Default "$classes\CLSID\$filter\InprocServer32")" }
+    if ($current -eq $handler) { "Installed: $installed" }
     elseif ($current) { "Another program's filter is set up for .mdz: $current" }
     else { 'Not installed.' }
     return
@@ -57,17 +65,18 @@ if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
 
 if ($Action -eq 'Install') {
     if ($current -and $current -ne $handler) { throw "Another program's filter is set up for .mdz: $current" }
-    New-Item -ItemType Directory -Force $folder | Out-Null
-    Stop-FilterHost
-    Copy-Item -LiteralPath $Dll -Destination "$folder\mdz_win_search.dll" -Force
+    if (-not (Test-Path -LiteralPath $Folder)) { throw "There is no $Folder. Install Studio for all users, or give -Folder." }
+    $target = Join-Path $Folder 'mdz_win_search.dll'
+    Remove-Dll $target
+    Copy-Item -LiteralPath $Dll -Destination $target -Force
     Set-Default "$classes\CLSID\$filter" 'MDZip Search Filter'
-    Set-Default "$classes\CLSID\$filter\InprocServer32" "$folder\mdz_win_search.dll"
+    Set-Default "$classes\CLSID\$filter\InprocServer32" $target
     Set-ItemProperty -LiteralPath "$classes\CLSID\$filter\InprocServer32" -Name ThreadingModel -Value Both
     Set-Default "$classes\CLSID\$handler" 'MDZip Persistent Handler'
     Set-Default "$classes\CLSID\$handler\PersistentAddinsRegistered\$filterInterface" $filter
     Set-Default $type $handler
     if ($RestartSearch) { Restart-Service WSearch -Force }
-    "Installed: $folder\mdz_win_search.dll"
+    "Installed: $target"
 }
 else {
     if ($current -eq $handler) { Remove-Item -LiteralPath $type -Recurse }
@@ -75,7 +84,6 @@ else {
         if (Test-Path -LiteralPath "$classes\CLSID\$class") { Remove-Item -LiteralPath "$classes\CLSID\$class" -Recurse }
     }
     if ($RestartSearch) { Restart-Service WSearch -Force }
-    Stop-FilterHost
-    if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse }
+    if ($installed -like '*\mdz_win_search.dll') { Remove-Dll $installed }
     'Removed.'
 }

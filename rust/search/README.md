@@ -28,9 +28,21 @@ both. To try it with Windows Search, in an elevated PowerShell:
 Windows Sandbox can't run the search service. There, the filter can only be
 loaded through its registration and read directly.
 
-## To check with the search service running
+## What Windows Search does
 
-- Windows takes at most four times a file's size in text (`MaxGrowFactor`). An
-  `.mdz` is compressed, so the end of a long document may not be found.
-- Windows may skip large files (`MaxDownloadSize`, 16 on a standard install).
-- The filter process has 100 MB of memory, and a file is read whole.
+Seen on Windows 11 on 2026-12-31, with an index of 1.47 million items:
+
+- **Files are found within seconds** of being saved, by words in any document.
+  Files from before the filter was installed were read again after the search
+  service restarted. A file with a 90 MB picture worked.
+- **Windows reads four characters for each byte of the file** (`MaxGrowFactor`)
+  and ignores the rest. MDZip's spec has 3.2 and fits; repetitive text can have
+  more. For such an archive the filter gives three quarters of that room as
+  whole text, then only words that haven't come up yet, so every word can be
+  found, though not a phrase near the end.
+- **Don't end SearchFilterHost.exe** to replace the DLL. For about six minutes
+  after that, Windows indexed new `.mdz` files by name only, and some of them
+  stayed that way until they were saved again. Rename the loaded DLL instead,
+  as the script now does (not yet tried while the DLL was loaded).
+- **Restarting the service is slow with a large index**, and heavy searching
+  meanwhile holds it up. An installer shouldn't restart it without asking.
