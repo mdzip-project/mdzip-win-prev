@@ -95,7 +95,6 @@ pub fn render(page: &Page, size: u32) -> Result<Picture> {
 
 struct Canvas<'a> {
     wic: &'a IWICImagingFactory,
-    d2d: ID2D1Factory,
     dc: ID2D1DeviceContext5,
     dwrite: IDWriteFactory,
 }
@@ -127,7 +126,7 @@ impl<'a> Canvas<'a> {
         // ClearType needs an opaque, unscaled surface; this is neither.
         unsafe { dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE) };
         let dwrite = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }?;
-        Ok(Canvas { wic, d2d, dc, dwrite })
+        Ok(Canvas { wic, dc, dwrite })
     }
 
     fn draw(&self, page: &Page, width: f32, height: f32) -> Result<()> {
@@ -138,25 +137,15 @@ impl<'a> Canvas<'a> {
         let meta = page.meta.as_deref().filter(|_| !small);
         let mark = (size * 0.2).floor().max(12.0);
         let radius = (size * 0.03).max(1.0);
-        let outline = rounded(0.5, 0.5, width - 1.0, height - 1.0, radius);
         let cover = page.cover.as_deref().and_then(|bytes| self.cover(bytes, width as u32, height as u32));
 
         unsafe {
             self.dc.BeginDraw();
             self.dc.Clear(None);
-            // Everything but the edge is kept inside the page's outline.
-            let mask: ID2D1Geometry = self.d2d.CreateRoundedRectangleGeometry(&outline)?.cast()?;
-            let layer = D2D1_LAYER_PARAMETERS1 {
-                contentBounds: rect(0.0, 0.0, width, height),
-                geometricMask: std::mem::ManuallyDrop::new(Some(mask)),
-                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                maskTransform: Matrix3x2::identity(),
-                opacity: 1.0,
-                ..Default::default()
-            };
-            self.dc.PushLayer(&layer, None);
-            drop(std::mem::ManuallyDrop::into_inner(layer.geometricMask));
         }
+        // The page has square corners, so no pixel is see-through. When File
+        // Explorer asks for a large thumbnail first, Windows makes the smaller
+        // ones from it without their transparency: rounded corners went black.
         self.fill(rect(0.0, 0.0, width, height), &PAGE)?;
 
         let (mark_x, mark_y);
@@ -209,8 +198,7 @@ impl<'a> Canvas<'a> {
         self.draw_icon(mark_x, mark_y, mark)?;
 
         unsafe {
-            self.dc.PopLayer();
-            self.dc.DrawRoundedRectangle(&outline, &self.brush(&EDGE)?, 1.0, None);
+            self.dc.DrawRectangle(&rect(0.5, 0.5, width - 1.0, height - 1.0), &self.brush(&EDGE)?, 1.0, None);
             self.dc.EndDraw(None, None)
         }
     }
@@ -552,7 +540,6 @@ mod tests {
     fn page_with_title_author_and_icon() {
         let page = draw("A title", Some("An author"), None, 256);
         assert_eq!((page.width, page.height), (200, 256));
-        assert_eq!(page.at(0.0, 0.0)[3], 0, "round corner");
         assert_eq!(page.at(0.5, 0.05), [255; 4], "white page");
         assert!(page.dark(0.1, 0.23, 100) > 50, "title");
         let without = draw("A title", None, None, 256);
@@ -567,6 +554,17 @@ mod tests {
             let page = draw(&title, None, None, 256);
             assert!(page.dark(0.1 + 2.0 * line, 0.1 + 3.0 * line, 100) > 50, "third line: {title}");
             assert_eq!(page.dark(0.1 + 3.0 * line + 0.01, 0.1 + 3.0 * line + 0.08, 100), 0, "no fourth: {title}");
+        }
+    }
+
+    /// Windows drops the transparency of thumbnails it shrinks.
+    #[test]
+    fn nothing_is_see_through() {
+        for cover in [None, Some(TURNED_JPEG), Some(&br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"/>"#[..])] {
+            for size in [16, 48, 96, 256, 768] {
+                let page = draw("Title", Some("Author"), cover, size);
+                assert!(page.pixels.chunks(4).all(|p| p[3] == 255), "{size}");
+            }
         }
     }
 
