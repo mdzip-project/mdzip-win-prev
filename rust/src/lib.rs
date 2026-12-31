@@ -6,6 +6,7 @@
 #![cfg(windows)]
 
 mod archive_check;
+mod archive_stream;
 mod content;
 mod handler;
 mod html;
