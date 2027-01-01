@@ -3,33 +3,37 @@
 // handler serves from memory. Built into src/mdz.WinPrev/Web/preview.js by
 // build.mjs; see the README there.
 import { MdzipWorkspaceView } from '@mdzip/editor';
+import { mdzipMathExtension } from '@mdzip/editor/math';
 import { mdzipMermaidExtension } from '@mdzip/editor/mermaid';
 import { installLinkHint } from './link-hint.mjs';
 import { installWebImages, webImages } from './web-images.mjs';
 
 const config = JSON.parse(document.getElementById('mdz-preview-config').textContent);
 
-let mermaidPromise = null;
+const scripts = {};
 
-// mermaid.min.js (a plain script that sets window.mermaid) is served beside
-// this one and loaded only the first time a document has a mermaid block.
-function loadMermaid() {
-  mermaidPromise ??= new Promise((resolve, reject) => {
-    if (window.mermaid) {
-      resolve(window.mermaid);
+// mermaid.min.js and math.min.js (plain scripts that set window.mermaid and
+// window.mdzipMath) are served beside this one, and each is loaded only the
+// first time a document has a diagram or a formula.
+function loadScript(url, global) {
+  scripts[global] ??= new Promise((resolve, reject) => {
+    if (window[global]) {
+      resolve(window[global]);
       return;
     }
     const script = document.createElement('script');
-    script.src = config.mermaid;
-    script.onload = () => (window.mermaid ? resolve(window.mermaid) : reject(new Error('mermaid did not load')));
+    script.src = url;
+    script.onload = () => (window[global] ? resolve(window[global]) : reject(new Error(`${global} did not load`)));
     script.onerror = () => {
-      mermaidPromise = null;
-      reject(new Error('mermaid.min.js failed to load'));
+      delete scripts[global];
+      reject(new Error(`${url} failed to load`));
     };
     document.head.append(script);
   });
-  return mermaidPromise;
+  return scripts[global];
 }
+const loadMermaid = () => loadScript(config.mermaid, 'mermaid');
+const loadMath = () => loadScript(config.math, 'mdzipMath');
 
 // A plain Markdown file's relative images (./pics/a.png, ../shared/b.png) are
 // not in the view's workspace, so it would drop them. Before the view sees
@@ -105,7 +109,7 @@ function fail(message) {
 async function main() {
   const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
   const view = new MdzipWorkspaceView(document.getElementById('mdz-preview-host'), {
-    markdownExtensions: [mdzipMermaidExtension({ theme: 'auto', loadMermaid }), htmlImageLayout, webImages, relativeImages],
+    markdownExtensions: [mdzipMermaidExtension({ theme: 'auto', loadMermaid }), mdzipMathExtension({ loadMath }), htmlImageLayout, webImages, relativeImages],
     controls: {
       preset: 'viewer',
       // Rendered (eye) and source (#) views, as in Studio; no split view in a pane.

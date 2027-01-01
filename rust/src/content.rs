@@ -76,13 +76,16 @@ pub const CONTENT_SECURITY_POLICY: &str = concat!(
 /// embedded unchanged.
 pub const PREVIEW_SCRIPT: &str = "preview.js";
 pub const MERMAID_SCRIPT: &str = "mermaid.min.js";
+pub const MATH_SCRIPT: &str = "math.min.js";
 static PREVIEW_JS: &[u8] = include_bytes!("../../src/mdz.WinPrev/Web/preview.js");
 static MERMAID_JS: &[u8] = include_bytes!("../../src/mdz.WinPrev/Web/mermaid.min.js");
+static MATH_JS: &[u8] = include_bytes!("../../src/mdz.WinPrev/Web/math.min.js");
 
 fn web_asset(name: &str) -> Option<&'static [u8]> {
     match name {
         PREVIEW_SCRIPT => Some(PREVIEW_JS),
         MERMAID_SCRIPT => Some(MERMAID_JS),
+        MATH_SCRIPT => Some(MATH_JS),
         _ => None,
     }
 }
@@ -272,6 +275,7 @@ fn page(title: &str, file_name: &str, project: bool) -> String {
             "fileName": file_name,
             "project": project,
             "mermaid": format!("{APP_ORIGIN}/{MERMAID_SCRIPT}"),
+            "math": format!("{APP_ORIGIN}/{MATH_SCRIPT}"),
             "openInStudio": studio.then_some(OPEN_IN_STUDIO_URL),
             "saveWebImages": studio.then_some(SAVE_WEB_IMAGES_URL),
         }),
@@ -581,6 +585,7 @@ pub(crate) mod tests {
         assert!(view.content_type.unwrap().starts_with("text/javascript"));
         assert!(view.body.len() > 100_000);
         assert_eq!(content.handle(&app("/mermaid.min.js")).status, 200);
+        assert_eq!(content.handle(&app("/math.min.js")).status, 200);
         assert_eq!(content.handle(&app("/other.js")).status, 404);
         // Not from the page's origin, where a folder could have the same name.
         assert_eq!(content.handle(&url("/preview.js")).status, 404);
