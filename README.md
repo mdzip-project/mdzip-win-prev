@@ -121,7 +121,8 @@ file name. Below 96 pixels the author and page count are left out.
 A cover over 20 MB (SVG: 4 MB) or 100 megapixels is left out. An archive that
 is broken, over 128 MB, has a `manifest.json` over 1 MB, or that the preview
 refuses for its mode gets no thumbnail, and File Explorer shows the file type's icon; the reason goes to
-`%TEMP%\mdz-win-prev.log`.
+`%TEMP%\mdz-win-prev.log`, which never names the file and stays under 256 KB
+(the one before it is kept as `mdz-win-prev.old.log`).
 
 Windows gives the provider the file as a stream, in a process of its own
 (`dllhost.exe`); the archive is read in memory and nothing is extracted.

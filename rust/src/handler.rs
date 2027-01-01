@@ -243,7 +243,7 @@ fn format_rect(r: &RECT) -> String {
 impl IInitializeWithFile_Impl for PreviewHandler_Impl {
     fn Initialize(&self, pszfilepath: &PCWSTR, grfmode: u32) -> windows::core::Result<()> {
         let path = unsafe { pszfilepath.to_string() }.unwrap_or_default();
-        log!("Initialize file='{path}' mode={grfmode}");
+        log!("Initialize mode={grfmode}");
         self.state.borrow_mut().file_path = Some(path);
         Ok(())
     }
@@ -284,7 +284,7 @@ impl IPreviewHandler_Impl for PreviewHandler_Impl {
 
     fn DoPreview(&self) -> windows::core::Result<()> {
         let path = self.state.borrow().file_path.clone();
-        log!("DoPreview file='{}'", path.as_deref().unwrap_or("<null>"));
+        log!("DoPreview file={}", if path.is_some() { "given" } else { "none" });
         let Some(path) = path.filter(|p| !p.is_empty()) else { return Ok(()) };
 
         let slot = self.ensure_panel_created();

@@ -90,7 +90,9 @@ fn main() -> windows::core::Result<()> {
         }
         if let Ok(mut f) = std::fs::File::open(&log) {
             let mut text = String::new();
-            if f.seek(SeekFrom::Start(log_start)).is_ok() && f.read_to_string(&mut text).is_ok() {
+            // The handler may have started the log over.
+            let from = if f.metadata().is_ok_and(|m| m.len() < log_start) { 0 } else { log_start };
+            if f.seek(SeekFrom::Start(from)).is_ok() && f.read_to_string(&mut text).is_ok() {
                 if text.lines().any(|l| l.contains(&needle) && l.contains("WebView2 controller ready")) {
                     ready = Some(start.elapsed());
                     break;
