@@ -315,7 +315,7 @@ impl Panel {
                         None => not_found,
                     };
                     if response.status == 403 {
-                        log!("Blocked request: {uri}");
+                        log!("Blocked a request for something other than the file and its contents");
                     }
                     let stream = SHCreateMemStream(Some(&response.body));
                     let reply = env.CreateWebResourceResponse(

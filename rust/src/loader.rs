@@ -184,7 +184,7 @@ mod tests {
     /// A registered folder that is gone falls back to the newest one beside it.
     #[test]
     fn stale_registered_folder() {
-        let application = std::env::temp_dir().join(format!("mdz-win-prev-loader-{}", std::process::id()));
+        let application = std::env::temp_dir().join(format!("mdz-prev-loader-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&application);
         for version in ["150.0.1.2", "159.0.4402.78", "not-a-version"] {
             let dir = application.join(version).join("EBWebView").join(ARCH);

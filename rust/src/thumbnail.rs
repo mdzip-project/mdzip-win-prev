@@ -250,7 +250,7 @@ impl IThumbnailProvider_Impl for ThumbnailProvider_Impl {
             })
             .and_then(|page| thumbnail_draw::render(&page, cx)?.to_hbitmap())
             // Explorer shows the icon and says nothing, so the log does.
-            .inspect_err(|e| log!("Thumbnail failed: '{name}' {e}"))?;
+            .inspect_err(|e| log!("Thumbnail failed: {e}"))?;
         unsafe {
             *phbmp = bitmap;
             *pdwalpha = WTSAT_ARGB;

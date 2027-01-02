@@ -96,7 +96,7 @@ pub fn get_environment(dpi_awareness: i32, then: Waiter) {
 
 fn create(dpi_awareness: i32, waiters: Rc<RefCell<Vec<Waiter>>>) {
     let folder = user_data_folder_for(dpi_awareness);
-    log!("WebView2 environment: creating, userData='{folder}'");
+    log!("WebView2 environment: creating, DPI awareness={dpi_awareness}");
 
     let finish = {
         let waiters = waiters.clone();
